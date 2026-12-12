@@ -1,0 +1,480 @@
+/* Better DSH startup screen — injected before the application mounts. */
+html.bds-lock,
+html.bds-lock body {
+  overflow: hidden !important;
+}
+
+html.bds-lock body {
+  background: #f3efe6 !important;
+}
+
+#better-dsh-splash {
+  position: fixed;
+  inset: 0;
+  z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(1100px 620px at 50% 38%, rgba(255, 255, 255, 0.78), rgba(255, 255, 255, 0) 70%),
+    repeating-linear-gradient(0deg, rgba(23, 23, 23, 0.026) 0 1px, transparent 1px 48px),
+    repeating-linear-gradient(90deg, rgba(23, 23, 23, 0.026) 0 1px, transparent 1px 48px),
+    #f3efe6;
+  color: #171717;
+  font-family: "Segoe UI", "Microsoft YaHei", -apple-system, sans-serif;
+  opacity: 1;
+  transition: opacity 0.5s ease;
+}
+
+#better-dsh-splash.bds-out {
+  opacity: 0;
+  pointer-events: none;
+}
+
+#better-dsh-splash.bds-boot .bds-stage {
+  opacity: 0;
+}
+
+.bds-stage {
+  position: relative;
+  width: min(760px, 84vw);
+  padding: 58px 56px 46px;
+  box-sizing: border-box;
+  text-align: center;
+  opacity: 1;
+  transition: opacity 0.6s ease;
+}
+
+.bds-stage::before,
+.bds-stage::after {
+  content: "";
+  position: absolute;
+  z-index: 2;
+  width: 7px;
+  height: 7px;
+  background: #ff7500;
+  opacity: 0;
+  transition: opacity 0.3s ease 2.05s;
+}
+
+.bds-stage.bds-drawn::before,
+.bds-stage.bds-drawn::after {
+  opacity: 1;
+}
+
+.bds-stage::before {
+  left: 0;
+  top: 0;
+}
+
+.bds-stage::after {
+  right: 0;
+  bottom: 0;
+}
+
+.bds-frame-line {
+  position: absolute;
+  z-index: 1;
+  background: rgba(23, 23, 23, 0.55);
+}
+
+.bds-frame-top {
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  transform: scaleX(0);
+  transform-origin: left center;
+}
+
+.bds-frame-right {
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 1px;
+  transform: scaleY(0);
+  transform-origin: top center;
+}
+
+.bds-frame-bottom {
+  bottom: 0;
+  left: 0;
+  right: 0;
+  height: 1px;
+  transform: scaleX(0);
+  transform-origin: right center;
+}
+
+.bds-frame-left {
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 1px;
+  transform: scaleY(0);
+  transform-origin: bottom center;
+}
+
+.bds-stage.bds-drawn .bds-frame-top {
+  animation: bdsDrawX 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) 0.08s forwards;
+}
+
+.bds-stage.bds-drawn .bds-frame-right {
+  animation: bdsDrawY 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) 0.55s forwards;
+}
+
+.bds-stage.bds-drawn .bds-frame-bottom {
+  animation: bdsDrawX 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) 1.02s forwards;
+}
+
+.bds-stage.bds-drawn .bds-frame-left {
+  animation: bdsDrawY 0.55s cubic-bezier(0.2, 0.7, 0.2, 1) 1.49s forwards;
+}
+
+@keyframes bdsDrawX {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+
+@keyframes bdsDrawY {
+  from {
+    transform: scaleY(0);
+  }
+  to {
+    transform: scaleY(1);
+  }
+}
+
+.bds-kicker {
+  margin-bottom: 34px;
+  font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+  font-size: 10px;
+  letter-spacing: 0.34em;
+  text-transform: uppercase;
+  color: #8a7f70;
+}
+
+.bds-title {
+  margin: 0;
+  min-height: 1.2em;
+  font-family: "Bahnschrift", "DIN Alternate", "DIN Condensed", "Segoe UI", sans-serif;
+  font-size: clamp(32px, 4.4vw, 52px);
+  font-weight: 400;
+  line-height: 1.18;
+  letter-spacing: 0.015em;
+  color: #171717;
+}
+
+.bds-sub {
+  margin-top: 18px;
+  min-height: 1.4em;
+  font-family: "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  font-size: 14px;
+  font-weight: 300;
+  letter-spacing: 0.5em;
+  text-indent: 0.5em;
+  color: #6f6457;
+}
+
+.bds-title .bds-char,
+.bds-sub .bds-char {
+  display: inline-block;
+  opacity: 0;
+  animation: bdsCharIn 0.62s cubic-bezier(0.2, 0.7, 0.2, 1) forwards;
+}
+
+.bds-rule {
+  width: 84px;
+  height: 1px;
+  margin: 26px auto 0;
+  background: #c9c0b1;
+  opacity: 0;
+  transition: opacity 0.6s ease;
+}
+
+.bds-rule.bds-in {
+  opacity: 1;
+}
+
+.bds-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  margin-top: 34px;
+}
+
+.bds-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 13px 28px;
+  border: 1.5px solid #171717;
+  background: transparent;
+  color: #171717;
+  font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+  font-size: 15px;
+  font-weight: 500;
+  letter-spacing: 0.14em;
+  cursor: pointer;
+  overflow: hidden;
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity 0.5s ease, transform 0.5s ease, color 0.22s ease;
+}
+
+.bds-btn.bds-in {
+  opacity: 1;
+  transform: none;
+}
+
+.bds-btn::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #171717;
+  transform: translateX(-101%);
+  transition: transform 0.3s cubic-bezier(0.2, 0.9, 0.2, 1);
+}
+
+.bds-btn:hover::before {
+  transform: none;
+}
+
+.bds-btn:hover {
+  color: #f3efe6;
+}
+
+.bds-btn > * {
+  position: relative;
+  z-index: 1;
+}
+
+.bds-btn:active {
+  transform: translateY(1px);
+}
+
+.bds-btn:disabled {
+  cursor: default;
+  opacity: 0.8;
+}
+
+.bds-btn-en {
+  font-family: ui-monospace, "Cascadia Mono", monospace;
+  font-size: 10px;
+  letter-spacing: 0.24em;
+  opacity: 0.55;
+}
+
+.bds-btn.bds-wait {
+  cursor: progress;
+}
+
+.bds-foot {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -34px;
+  font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+  font-size: 9.5px;
+  letter-spacing: 0.26em;
+  color: #a0968a;
+  text-align: center;
+}
+
+.bds-stage.bds-act-out {
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+/* Second act: 3/4 ring, one turn, collapse, then terminal typing. */
+.bds-act2 {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bds-ring-wrap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 340px;
+  height: 340px;
+  margin-left: -170px;
+  margin-top: -170px;
+  opacity: 0;
+  transform: scale(0.94);
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.bds-act2.bds-ring-in .bds-ring-wrap {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.bds-act2.bds-ring-shrink .bds-ring-wrap {
+  opacity: 0;
+  transform: scale(0);
+  transition: transform 0.32s cubic-bezier(0.5, 0, 1, 1), opacity 0.32s ease;
+}
+
+.bds-ring-rotor {
+  position: absolute;
+  inset: 0;
+}
+
+.bds-ring-rotor.bds-cw {
+  animation: bdsRingCW 0.75s linear 0.1s 1 both;
+}
+
+.bds-ring-rotor.bds-ccw {
+  animation: bdsRingCCW 0.75s linear 0.1s 1 both;
+}
+
+.bds-ring {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.bds-ring circle {
+  fill: none;
+  stroke: #171717;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+
+.bds-ring-ink circle {
+  stroke: #171717;
+}
+
+.bds-ring-orange circle {
+  stroke: #ff7500;
+}
+
+.bds-ring-blue circle {
+  stroke: #5f7d8c;
+}
+
+.bds-ring-label {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 2;
+  transform: translate(-50%, -50%);
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 12px;
+  letter-spacing: 0.22em;
+  color: #8a7f70;
+  white-space: pre;
+}
+
+@keyframes bdsRingCW {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes bdsRingCCW {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(-360deg);
+  }
+}
+
+.bds-type {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: "Cascadia Mono", "Consolas", "Courier New", monospace;
+  font-size: clamp(34px, 4.2vw, 54px);
+  letter-spacing: 0.02em;
+  color: #171717;
+  white-space: pre;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.bds-act2.bds-type-in .bds-type {
+  opacity: 1;
+}
+
+.bds-cursor {
+  margin-left: 2px;
+  color: inherit;
+  animation: bdsBlink 1s steps(1, end) infinite;
+}
+
+@keyframes bdsBlink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
+}
+
+.bds-loading {
+  position: absolute;
+  left: 50%;
+  top: calc(50% + 64px);
+  transform: translateX(-50%);
+  font-family: "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  color: #b3a797;
+  white-space: pre;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.bds-act2.bds-loading-in .bds-loading {
+  opacity: 1;
+}
+
+@keyframes bdsCharIn {
+  from {
+    opacity: 0;
+    filter: blur(5px);
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    filter: blur(0);
+    transform: none;
+  }
+}
+
+@media (max-width: 560px) {
+  .bds-stage {
+    padding: 40px 22px 34px;
+  }
+
+  .bds-sub {
+    letter-spacing: 0.36em;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bds-title .bds-char,
+  .bds-sub .bds-char {
+    animation-duration: 0.01s;
+  }
+}

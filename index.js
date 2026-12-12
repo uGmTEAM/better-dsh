@@ -1,0 +1,2350 @@
+/**
+ * Session sync — export one complete DSH session, optionally with its workspace
+ * files, as a portable zip archive; import such an archive on another machine
+ * as a new resumable session.
+ *
+ * The archive is a standard zip:
+ *
+ *   session.json          format marker, session header and events
+ *   workspace/**          the session working directory (optional)
+ *
+ * The session log is read through `sessionPersistence` (the committed logical
+ * events), so it works for any persistence backend. Import writes the events
+ * back through `sessionPersistence.create`/`append`/`flush`, which produces a
+ * normal stored session that appears in the sidebar after the browser refreshes
+ * its session list.
+ */
+
+import { randomUUID } from 'node:crypto'
+import { spawn } from 'node:child_process'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import z from '@deepseek-ai/schemastery'
+import { Session, SESSION_FORMAT_VERSION, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
+import { defineTool } from '@deepseek-ai/dsh-tools'
+import { createZip, readZip } from './zip.js'
+import {
+  AttachmentArchiveError,
+  auditSessionAttachments,
+  exportSessionAttachments,
+  restoreSessionAttachments,
+} from './attachments-archive.js'
+import { createUndoManager, UndoError } from './undo.js'
+import {
+  authState as bilibiliAuthState,
+  comments as bilibiliComments,
+  downloadCover as bilibiliCover,
+  downloadDanmaku as bilibiliDanmaku,
+  downloadSubtitle as bilibiliSubtitleDownload,
+  downloadVideo as bilibiliDownload,
+  formatVideo as bilibiliVideoText,
+  getVideo as bilibiliVideo,
+  liveRoom as bilibiliLive,
+  loginBilibili as bilibiliLogin,
+  loginPassword as bilibiliPasswordLogin,
+  logoutBilibili as bilibiliLogout,
+  popularVideos as bilibiliPopular,
+  searchVideos as bilibiliSearch,
+  sendComment as bilibiliSendComment,
+  sendDanmaku as bilibiliSendDanmaku,
+  subtitleList as bilibiliSubtitles,
+  whoami as bilibiliWhoami,
+} from './bilibili.js'
+import {
+  mailAccounts,
+  mailCli,
+  mailDoctor,
+  mailFolders,
+  mailList,
+  mailLog,
+  mailMark,
+  mailRead,
+  mailResultText,
+  mailSearch,
+  mailSend,
+  readMailConfig,
+  sanitizeMailConfig,
+  updateMailConfig,
+} from './mail.js'
+import {
+  computerKeyboard,
+  computerMouse,
+  computerScreenshot,
+  computerStatus,
+  startComputer,
+  stopComputer,
+} from './computer.js'
+
+/** Directory holding this host half; splash.css and splash.js live beside it. */
+const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
+const SELF_SERVICE_STOP_FILE = join(homedir(), '.dsh', 'session-sync', 'self-service.stop')
+
+/** Diagnostics for the startup-screen injection, exposed through better_splash_status. */
+const splashDiagnostics = {
+  webServer: false,
+  injectionCalls: 0,
+  lastIndexLength: 0,
+  lastInjectedAt: null,
+}
+
+export const name = 'session-sync'
+export const inject = ['connection', 'tools', 'sessionPersistence', 'sessionQuery']
+
+/** Format marker written into every archive. */
+const FORMAT = 'dsh-session-sync'
+/** Archive format revision this build reads and writes. */
+const FORMAT_VERSION = 1
+/** Directories never walked when collecting workspace files. */
+const SKIP_DIRS = new Set(['.git', 'node_modules', '.pnpm', '.dsh-session-sync'])
+
+/** Prompt section that tells the agent when and how to use the Bilibili tools. */
+const BILIBILI_PROMPT = `## Bilibili tools
+The Better DSH plugin adds Bilibili tools. Use them when the user shares a Bilibili video URL, a BV/av id, a live room, or asks about Bilibili content; do not invent ids, ask for one when missing.
+- Anonymous: bili_video (info), bili_search, bili_popular, bili_comments, bili_danmaku (XML), bili_cover (image), bili_live (room info).
+- Account: bili_login (SESSDATA + bili_jct; or the user signs in at Settings → Better DSH → Bilibili account with their Bilibili account name and password), bili_whoami, bili_logout, bili_subtitles (list or download by lang), bili_download (DASH video/audio; merges with ffmpeg when available), bili_send_comment, bili_send_danmaku.
+- Download tools return absolute paths; report them and whether the streams were merged (mergeError means ffmpeg was unavailable).
+- Merging the downloaded streams needs ffmpeg installed on this machine. On a machine without ffmpeg the first merge attempt returns mergeError and leaves the separate .m4s files; tell the user to install ffmpeg if they expect a single .mp4.
+- Uploading videos is not implemented. Respect Bilibili's terms and copyright; do not use these tools for bulk scraping or automation.`
+
+/** Prompt section for the mail tools (configuration is agent-only, no settings form). */
+const MAIL_PROMPT = `## Mail tools
+The Better DSH plugin bundles a mail CLI (IMAP/SMTP, Gmail API, Microsoft Graph) exposed as mail_* tools. There is no mail form in Settings; configure it with tools.
+- Setup: call mail_config with accounts, for example { "defaultAccount": "main", "accounts": { "main": { "email": "...", "password": "app-password-or-auth-code", "provider": "auto" } } }. provider is auto | imap | gmail | graph; IMAP/SMTP can be left for auto-detection or set with host/port/tls and smtpHost/smtpPort/smtpTls. OAuth accounts also accept clientId, clientSecret, tenant, scopes.
+- After configuring, run mail_doctor (optionally connect=true) and mail_accounts. Then use mail_folders, mail_list (filter by folder/unread/from/subject/since/text/body), mail_search, mail_read (save_attachments), mail_mark, mail_log.
+- mail_send sends mail and can attach files; only send when the user explicitly asks. Never echo passwords or client secrets.
+- mail_cli is the advanced escape hatch: use it for reply/forward/watch and OAuth, e.g. args ["auth","login","--manual","--account","main"]. OAuth needs a browser or a callback URL pasted by the user; relay the URL/instructions instead of guessing.
+- If mail_config or mail_doctor reports an auth error, ask the user for an app password/authorization code (QQ/163 need an auth code, not the login password) or have them complete the OAuth flow.`
+
+/** Prompt section for desktop control tools. */
+const COMPUTER_PROMPT = `## Computer control
+The Better DSH plugin exposes desktop computer-use tools. Use them only when the user explicitly asks you to operate the desktop or a window.
+- Call computer_start first (it temporarily replaces the Windows pointer with the Millennium Edition millennium_base.cur while the computer session is active; computer_stop and Ctrl+E restore your normal pointer). Ctrl+E is the user's emergency stop: when it is pressed, tools refuse until you call computer_start again.
+- computer_screenshot returns a PNG path (primary screen by default; use all=true for the whole virtual desktop or x/y/width/height for a region). Read images sparingly: one confirmation per target is enough. After that act from UIA/window geometry and your own confidence; read an image again only after the window moved, focus was interrupted, the target changed, or an action failed. Prefer proceeding over repeated visual checks.
+- computer_mouse: move (smooth slow-fast-slow), click/double_click/right_click, drag, scroll. Also has image-free window actions: windows (list hwnd/title/process/DWM rect/showCmd/DPI), drag_window (standard title bar, keeps new position), ui_tree, ui_verify, ui_click, ui_set_value (UI Automation for native apps). Use windows/drag_window instead of screenshots whenever the target is a window. For native controls use ui_tree to find a candidate, ui_verify once to confirm it with a small crop, then ui_click/ui_set_value; ui_verify returns rectValid=false with a window crop when the UIA rectangle is unusable. DSH/Electron web content is not exposed by UIA, so those still need screenshots or client-side tools.
+- computer_keyboard: type text (via clipboard paste), press one key, or send a hotkey such as ctrl+s.
+- While computer control is active, a low-level mouse hook blocks physical mouse movement/clicks/wheel; injected computer_mouse events still pass. Ctrl+E remains the emergency keyboard stop. Call computer_stop when done or before asking.
+- Prefer UIA (ui_click, ui_set_value) and keyboard shortcuts over physical mouse movement; batch a target's steps after one confirmation, avoid repeated screenshots, and keep one foreground window throughout.
+- For multi-step work, call computer_steps once with ordered steps (mouse, keyboard, UIA, wait, screenshot); it starts desktop control when needed and releases it at the end unless keep_open is true, and returns per-step results.
+- Be conservative: do not delete, purchase, send messages, or change settings unless the user explicitly asked for that exact action. Never enter passwords/secrets unless the user provided them for this task. If the user presses Ctrl+E, stop and report it.
+- Before asking the user anything (including ask_user_question) or handing control back, call computer_stop to release the pointer and any exclusive-input lock; never leave the mouse captured while waiting for an answer.`
+
+/** Prompt section that points the agent at per-application operation recipes. */
+const APP_OPERATIONS_PROMPT = dir => `## App operation recipesApplication operation recipes live in ${dir}/<App>.md (for example QQ.md).
+- Before operating an application, read its recipe if present; follow the recorded short path and verification.
+- Only record how to operate (steps, selectors, pitfalls), never credentials, tokens, chat content or private data.
+- For side-effecting actions (send, pay, delete, leave), if the target or intent is not explicit, ask before acting.
+- After a verified success, ask the user to confirm before adding or changing a recipe.
+- One file per app; put different operations in separate sections of that file.`
+
+/** Prompt section shown to the agent when the optional mail binary is absent. */
+const MAIL_MISSING_PROMPT = `## Mail unavailable
+The mail_* tools are not registered because bin/mail.exe is missing from this installation. The public archive intentionally omits it: upstream uGmTEAM/mail-cli has no redistribution license. Do not claim to read or send mail, and do not ask for mail credentials yet.
+Tell the user how to add it:
+1. Install Go 1.22 or newer.
+2. Build mail-cli from https://github.com/uGmTEAM/mail-cli with CGO_ENABLED=0: \`go build -o <plugin-directory>/bin/mail.exe .\`
+3. Reload the Better DSH plugin (or restart DSH) and refresh the page; the mail_* tools appear automatically once bin/mail.exe exists.
+The local-full release archive already contains the binary; the public archive does not.`
+
+/** Prompt section shown when the user turned computer tools off. */
+const COMPUTER_DISABLED_PROMPT = `## Computer control disabled
+The user turned off the Better DSH computer-use tools (computerEnabled=false). Do not attempt desktop control, screenshots or mouse/keyboard actions. Tell the user to enable Settings → Better DSH → 界面增强 → 计算机控制工具, then reload the plugin or refresh the page. No computer_* tools should be called until then.`
+
+/** Prompt section shown when another computer-use provider owns the slot. */
+const COMPUTER_CONFLICT_PROMPT = `## Computer control unavailable (provider conflict)
+Another computer-use provider is already registered, so the Better DSH computer_* tools are not registered to avoid two controllers fighting over one desktop. Do not try to use computer_* tools. Tell the user to disable the other computer-use provider (or turn off Better DSH computer control), reload, and then enable only one provider. Never mix two computer-use providers in one workflow.`
+/** Session ids the latest health scan found corrupt; deletable despite not being managed. */
+const lastCorrupt = new Set()
+
+/** Configuration of the session-sync bundle. */
+export const Config = z.object({
+  maxArchiveBytes: z
+    .number()
+    .default(512 * 1024 * 1024)
+    .description('Largest .zip upload, in bytes, one import request may carry.'),
+  maxWorkspaceBytes: z
+    .number()
+    .default(256 * 1024 * 1024)
+    .description('Largest total size of workspace files carried by one export; exceeding it fails the export instead of skipping files.'),
+  maxWorkspaceFiles: z
+    .number()
+    .default(5000)
+    .description('Largest number of workspace files carried by one export; exceeding it fails the export instead of skipping files.'),
+  maxAttachmentBytes: z
+    .number()
+    .default(256 * 1024 * 1024)
+    .description('Largest total size of image attachment bytes carried by one export. Missing attachment objects are recorded instead of failing the session.'),
+  undoEnabled: z
+    .boolean()
+    .default(true)
+    .description('Snapshot the workspace before each user turn and offer a session-turn undo action.'),
+  maxUndoFiles: z
+    .number()
+    .default(50000)
+    .description('Largest number of files in one undo snapshot; a larger workspace leaves undo unavailable for that turn.'),
+  maxUndoBytes: z
+    .number()
+    .default(512 * 1024 * 1024)
+    .description('Largest total byte size of one undo snapshot; a larger workspace leaves undo unavailable for that turn.'),
+  importRoot: z
+    .string()
+    .default('')
+    .volatile()
+    .description('Root directory for imported sessions; each import creates a separate imported-<time>-<id> folder there. Empty uses <home>/Documents/deepseek-harness/imports.'),
+  includeWorkspaceByDefault: z
+    .boolean()
+    .default(true)
+    .volatile()
+    .description('Initial state of the export dialog\'s "also pack workspace files" option.'),
+  deletionEnabled: z
+    .boolean()
+    .default(false)
+    .volatile()
+    .description('Allow deleting sessions that this plugin exported or imported. Off by default; enable it from Settings with confirmations.'),
+  showManagedBadge: z
+    .boolean()
+    .default(true)
+    .volatile()
+    .description('Show a small sync badge after managed sessions in the sidebar.'),
+  showRestartButton: z
+    .boolean()
+    .default(true)
+    .volatile()
+    .description('Show the restart button beside Settings in the sidebar footer.'),
+  computerEnabled: z
+    .boolean()
+    .default(true)
+    .volatile()
+    .description('Register the Better DSH computer-use tools and claim the computerUse provider slot. Disable it to keep another provider or hide these tools.'),
+})
+
+/** One failure with a stable code and the HTTP status the route answers. */
+class SessionSyncError extends Error {
+  /**
+   * @param {string} code - stable machine code.
+   * @param {string} message - human-readable diagnostic.
+   * @param {number} [status] - HTTP status for the browser route.
+   */
+  constructor(code, message, status = 400) {
+    super(message)
+    this.code = code
+    this.status = status
+  }
+}
+
+/**
+ * @param {object} ctx - host context.
+ * @param {object} config - resolved bundle config.
+ */
+export function apply(ctx, config) {
+  const undoManager = createUndoManager(ctx, config)
+  const undoStateRoute = async (request) => {
+    try {
+      const url = new URL(request.url)
+      const sessionId = url.searchParams.get('sessionId')
+      if (sessionId === null || sessionId.length === 0) {
+        return json({ ok: false, error: { code: 'missing-session-id', message: 'sessionId is required' } }, 400)
+      }
+      return json({ ok: true, value: await undoManager.stateOf(sessionId) })
+    } catch (error) {
+      return failure(error)
+    }
+  }
+  const undoRoute = async (request) => {
+    try {
+      const body = await request.json()
+      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
+      if (sessionId.length === 0) {
+        return json({ ok: false, error: { code: 'missing-session-id', message: 'sessionId is required' } }, 400)
+      }
+      return json({ ok: true, value: await undoManager.restore(sessionId) })
+    } catch (error) {
+      return failure(error)
+    }
+  }
+
+  const exportRoute = async (request) => {
+    const url = new URL(request.url)
+    const raw = url.searchParams.get('sessionId')
+    if (raw === null || raw.length === 0) {
+      return json({ ok: false, error: { code: 'missing-session-id', message: 'sessionId is required' } }, 400)
+    }
+    const includeWorkspace = url.searchParams.get('workspace') === '1'
+    try {
+      const { document, files, attachments } = await buildArchive(ctx, config, SessionId(raw), includeWorkspace, request.signal)
+      const zip = buildZip(document, files, attachments)
+      return new Response(zip, {
+        headers: {
+          'content-type': 'application/zip',
+          'content-disposition': `attachment; filename="session-${safeName(raw)}.zip"`,
+          'cache-control': 'no-store, no-transform',
+          'x-session-sync-files': String(files.length),
+          'x-session-sync-attachments': String(document.attachments?.length ?? 0),
+          'x-session-sync-bytes': String(zip.length),
+        },
+      })
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: export failed: ${error?.message ?? String(error)}`)
+      return failure(error)
+    }
+  }
+
+  const importRoute = async (request) => {
+    const mediaType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+    if (mediaType !== 'application/octet-stream' && mediaType !== 'application/zip') {
+      return json({ ok: false, error: { code: 'bad-content-type', message: 'content type must be application/zip or application/octet-stream' } }, 415)
+    }
+    let bytes
+    try {
+      bytes = await readBounded(request, config.maxArchiveBytes, request.signal)
+    } catch (error) {
+      return failure(error)
+    }
+    if (bytes === undefined) {
+      return json(
+        { ok: false, error: { code: 'too-large', message: `the archive exceeds ${config.maxArchiveBytes} bytes` } },
+        413,
+      )
+    }
+    try {
+      const value = await importArchive(ctx, config, bytes, request.signal)
+      return json({ ok: true, value })
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: import failed: ${error?.message ?? String(error)}`)
+      return failure(error)
+    }
+  }
+
+  const settingsRoute = async (request) => {
+    if (request.method === 'GET') return json({ ok: true, value: settingsSnapshot(config) })
+    let patch
+    try {
+      patch = JSON.parse(await request.text())
+    } catch {
+      return json({ ok: false, error: { code: 'bad-request', message: 'invalid JSON body' } }, 400)
+    }
+    try {
+      const value = await saveSettings(ctx, config, patch)
+      return json({ ok: true, value })
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: settings save failed: ${error?.message ?? String(error)}`)
+      return failure(error)
+    }
+  }
+
+  const managedRoute = async () => json({ ok: true, value: await managedSnapshot(ctx, config) })
+
+  const deleteRoute = async (request) => {
+    let body
+    try {
+      body = JSON.parse(await request.text())
+    } catch {
+      return json({ ok: false, error: { code: 'bad-request', message: 'invalid JSON body' } }, 400)
+    }
+    try {
+      const value = await deleteManagedSession(ctx, config, body?.sessionId, request.signal)
+      return json({ ok: true, value })
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: delete failed: ${error?.message ?? String(error)}`)
+      return failure(error)
+    }
+  }
+
+  const healthRoute = async () => {
+    try {
+      return json({ ok: true, value: await scanSessions(ctx) })
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: health scan failed: ${error?.message ?? String(error)}`)
+      return failure(error)
+    }
+  }
+
+  const restartRoute = async () => {
+    try {
+      await scheduleRestart(ctx)
+      return json({ ok: true, value: { scheduled: true } })
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: restart scheduling failed: ${error?.message ?? String(error)}`)
+      return failure(error)
+    }
+  }
+
+  const bilibiliAuthRoute = async (request) => {
+    try {
+      if (request.method === 'GET') {
+        const saved = await bilibiliAuthState()
+        if (saved.loggedIn !== true) return json({ ok: true, value: saved })
+        try {
+          return json({ ok: true, value: await bilibiliWhoami() })
+        } catch {
+          return json({ ok: true, value: saved })
+        }
+      }
+      if (request.method === 'DELETE') {
+        await bilibiliLogout()
+        return json({ ok: true, value: { loggedIn: false } })
+      }
+      if (request.method === 'POST') {
+        let body
+        try {
+          body = JSON.parse(await request.text())
+        } catch {
+          return json({ ok: false, error: { code: 'bad-request', message: 'invalid JSON body' } }, 400)
+        }
+        if (typeof body?.username === 'string' || typeof body?.password === 'string') {
+          const value = await bilibiliPasswordLogin(body?.username, body?.password)
+          return json({ ok: true, value })
+        }
+        const value = await bilibiliLogin({
+          sessdata: body?.sessdata,
+          biliJct: body?.biliJct,
+          dedeUserId: body?.dedeUserId,
+          buvid3: body?.buvid3,
+        })
+        return json({ ok: true, value })
+      }
+      return json({ ok: false, error: { code: 'method-not-allowed', message: 'GET, POST or DELETE only' } }, 405)
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: bilibili auth failed: ${error?.message ?? String(error)}`)
+      return failure(error)
+    }
+  }
+
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/export',
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: exportRoute,
+    }),
+    'session-sync: export route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/import',
+      methods: ['POST'],
+      requestBody: 'streaming',
+      fetch: importRoute,
+    }),
+    'session-sync: import route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/settings',
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: settingsRoute,
+    }),
+    'session-sync: settings route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/managed',
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: managedRoute,
+    }),
+    'session-sync: managed route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/delete',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: deleteRoute,
+    }),
+    'session-sync: delete route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/health',
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: healthRoute,
+    }),
+    'session-sync: health route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/undo/state',
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: undoStateRoute,
+    }),
+    'session-sync: undo state route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/undo',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: undoRoute,
+    }),
+    'session-sync: undo route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/bilibili/auth',
+      methods: ['GET', 'POST', 'DELETE'],
+      requestBody: 'buffered',
+      fetch: bilibiliAuthRoute,
+    }),
+    'session-sync: bilibili auth route',
+  )
+
+  const tools = [
+    defineTool({
+      name: 'session_sync_export',
+      description:
+        'Export one complete DSH session (messages, tool calls and results) to a portable .zip containing session.json, referenced image attachments and optional workspace entries. Set includeWorkspace to also carry the files under the session working directory. Returns the written path, sizes and attachment counts.',
+      parameters: {
+        sessionId: { type: 'string', required: true, description: 'Session id to export' },
+        includeWorkspace: { type: 'boolean', description: 'Also carry the workspace files (default false)' },
+        outputPath: { type: 'string', description: 'Absolute .zip path to write; defaults to ~/.dsh/session-sync/exports/' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const { document, files, attachments } = await buildArchive(ctx, config, SessionId(args.sessionId), args.includeWorkspace === true, exec.signal)
+        const zip = buildZip(document, files, attachments)
+        const outputPath = typeof args.outputPath === 'string' && args.outputPath.length > 0
+          ? args.outputPath
+          : join(homedir(), '.dsh', 'session-sync', 'exports', `session-${safeName(args.sessionId)}.zip`)
+        await mkdir(dirname(outputPath), { recursive: true })
+        await writeFile(outputPath, zip)
+        return JSON.stringify({
+          ok: true,
+          path: outputPath,
+          bytes: zip.length,
+          events: document.session.events.length,
+          workspaceFiles: files.length,
+          workspaceIncluded: document.workspace?.included === true,
+          attachments: attachments.length,
+          attachmentsMissing: Array.isArray(document.attachmentsMissing) ? document.attachmentsMissing.length : 0,
+          skipped: document.workspace?.skipped ?? [],
+        })
+      },
+    }),
+    defineTool({
+      name: 'session_sync_import',
+      description:
+        'Import one .zip archive exported by session_sync_export as a NEW local session in its own workspace at the configured import root. Image attachments are restored when present; missing images are replaced with explicit text placeholders instead of dangling references. Legacy .dshsync JSON files are still accepted. The imported workspace starts empty when the archive carries no workspace files. Returns the new session id, working directory and attachment counts.',
+      parameters: {
+        path: { type: 'string', required: true, description: 'Absolute path of the .zip archive to import' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const bytes = await readFile(args.path)
+        const value = await importArchive(ctx, config, new Uint8Array(bytes), exec.signal)
+        return JSON.stringify(value)
+      },
+    }),
+    defineTool({
+      name: 'session_sync_settings',
+      description:
+        'Read or update session-sync settings: the directory that receives imported sessions, and the default state of the export dialog include-workspace option. Omit every field to read the current settings.',
+      parameters: {
+        importRoot: { type: 'string', description: 'Absolute directory for imported sessions; empty string restores the default location' },
+        includeWorkspaceByDefault: { type: 'boolean', description: 'Default include-workspace state for exports' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        const patch = {}
+        if (typeof args.importRoot === 'string') patch.importRoot = args.importRoot
+        if (typeof args.includeWorkspaceByDefault === 'boolean') patch.includeWorkspaceByDefault = args.includeWorkspaceByDefault
+        if (Object.keys(patch).length === 0) return JSON.stringify(settingsSnapshot(config))
+        return JSON.stringify(await saveSettings(ctx, config, patch))
+      },
+    }),
+    defineTool({
+      name: 'session_sync_managed',
+      description:
+        'List the sessions this plugin exported or imported, and whether deletion is enabled. Only these sessions can be deleted through session_sync_delete.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await managedSnapshot(ctx, config))
+      },
+    }),
+    defineTool({
+      name: 'session_sync_delete',
+      description:
+        'Delete one session that session_sync_export or session_sync_import touched: removes its stored log, its import workspace registration, and other workspace membership. Requires deletion to be enabled in Settings → Better DSH. The imported workspace folder is kept on disk.',
+      parameters: {
+        sessionId: { type: 'string', required: true, description: 'Managed session id to delete' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        return JSON.stringify(await deleteManagedSession(ctx, config, args.sessionId, exec.signal))
+      },
+    }),
+    defineTool({
+      name: 'better_health',
+      description:
+        'Scan every stored session log for corruption and missing image attachments; report total count, size, attachment totals, and the affected sessions. Corrupt sessions found by this scan can be deleted with session_sync_delete.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await scanSessions(ctx))
+      },
+    }),
+    defineTool({
+      name: 'better_splash_status',
+      description:
+        'Diagnose the Better DSH startup screen: whether webServer was available, how many index transforms ran, and the last index length. Use it when the startup screen does not appear.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(splashDiagnostics)
+      },
+    }),
+    defineTool({
+      name: 'bili_video',
+      description:
+        'Read one Bilibili video by BV id, av id, or URL: title, UP owner, stats, description, pages and cover URL. Anonymous; no account cookie required.',
+      parameters: {
+        target: { type: 'string', required: true, description: 'BV id, av id, or a bilibili.com video URL' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return bilibiliVideoText(await bilibiliVideo(args.target))
+      },
+    }),
+    defineTool({
+      name: 'bili_search',
+      description: 'Search Bilibili videos by keyword and return the first page of results with BV ids, owners, play counts and links.',
+      parameters: {
+        keyword: { type: 'string', required: true, description: 'Search keyword' },
+        page: { type: 'number', description: 'Result page, starting at 1 (default 1)' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return bilibiliSearch(args.keyword, args.page)
+      },
+    }),
+    defineTool({
+      name: 'bili_popular',
+      description: 'List the current Bilibili popular videos for one page.',
+      parameters: {
+        page: { type: 'number', description: 'Page, starting at 1 (default 1)' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return bilibiliPopular(args.page)
+      },
+    }),
+    defineTool({
+      name: 'bili_comments',
+      description: 'Read top-level comments on a Bilibili video, sorted by hot or time. Anonymous; no account cookie required.',
+      parameters: {
+        target: { type: 'string', required: true, description: 'BV id, av id, or a bilibili.com video URL' },
+        page: { type: 'number', description: 'Comment page, starting at 1 (default 1)' },
+        sort: { type: 'string', description: 'hot (default) or time' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return bilibiliComments(args.target, args.page, args.sort)
+      },
+    }),
+    defineTool({
+      name: 'bili_danmaku',
+      description:
+        'Download the danmaku XML for one Bilibili video page. Writes a file and returns its path, size and danmaku count. Anonymous.',
+      parameters: {
+        target: { type: 'string', required: true, description: 'BV id, av id, or a bilibili.com video URL' },
+        page: { type: 'number', description: 'Video page (分 P), starting at 1 (default 1)' },
+        outputPath: { type: 'string', description: 'Optional absolute .xml path; defaults to ~/.dsh/session-sync/bilibili/' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await bilibiliDanmaku(args.target, args.page, args.outputPath))
+      },
+    }),
+    defineTool({
+      name: 'bili_cover',
+      description:
+        'Download the cover image of a Bilibili video. Writes a file and returns its path and size. Anonymous.',
+      parameters: {
+        target: { type: 'string', required: true, description: 'BV id, av id, or a bilibili.com video URL' },
+        outputPath: { type: 'string', description: 'Optional absolute image path; defaults to ~/.dsh/session-sync/bilibili/' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await bilibiliCover(args.target, args.outputPath))
+      },
+    }),
+    defineTool({
+      name: 'bili_live',
+      description: 'Read one Bilibili live room: title, status, popularity, area, cover and URL. Anonymous.',
+      parameters: {
+        roomId: { type: 'string', required: true, description: 'Live room id (digits only)' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return bilibiliLive(args.roomId)
+      },
+    }),
+    defineTool({
+      name: 'bili_login',
+      description:
+        'Save a Bilibili account for authenticated tools. Needs the browser SESSDATA and bili_jct cookies; optionally DedeUserID and buvid3. The cookies are stored in ~/.dsh/session-sync/bilibili-auth.json with owner-only permissions.',
+      parameters: {
+        sessdata: { type: 'string', required: true, description: 'Bilibili SESSDATA cookie value' },
+        bili_jct: { type: 'string', required: true, description: 'Bilibili bili_jct cookie value (CSRF token)' },
+        dede_user_id: { type: 'string', description: 'Bilibili DedeUserID cookie value' },
+        buvid3: { type: 'string', description: 'Optional buvid3 cookie value' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        const value = await bilibiliLogin({
+          sessdata: args.sessdata,
+          biliJct: args.bili_jct,
+          dedeUserId: args.dede_user_id,
+          buvid3: args.buvid3,
+        })
+        return JSON.stringify(value)
+      },
+    }),
+    defineTool({
+      name: 'bili_logout',
+      description: 'Remove the saved Bilibili account cookie file.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        await bilibiliLogout()
+        return JSON.stringify({ ok: true, loggedIn: false })
+      },
+    }),
+    defineTool({
+      name: 'bili_whoami',
+      description: 'Check whether the saved Bilibili account is still valid and return its name, uid and VIP state.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await bilibiliWhoami())
+      },
+    }),
+    defineTool({
+      name: 'bili_subtitles',
+      description:
+        'List subtitle tracks for a Bilibili video page, or download one track as JSON when lang is set. Some tracks require login.',
+      parameters: {
+        target: { type: 'string', required: true, description: 'BV id, av id, or a bilibili.com video URL' },
+        page: { type: 'number', description: 'Video page (分 P), starting at 1 (default 1)' },
+        lang: { type: 'string', description: 'Optional language code (e.g. zh-CN); set to download that track' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        if (typeof args.lang === 'string' && args.lang.trim().length > 0) {
+          return JSON.stringify(await bilibiliSubtitleDownload(args.target, args.page, args.lang.trim()))
+        }
+        return bilibiliSubtitles(args.target, args.page)
+      },
+    }),
+    defineTool({
+      name: 'bili_download',
+      description:
+        'Download one Bilibili video page as DASH streams. Saves video/audio .m4s files and merges them to mp4 when ffmpeg is installed; otherwise returns the separate streams. The first merge needs ffmpeg installed on the machine. Account cookies improve available quality.',
+      parameters: {
+        target: { type: 'string', required: true, description: 'BV id, av id, or a bilibili.com video URL' },
+        page: { type: 'number', description: 'Video page (分 P), starting at 1 (default 1)' },
+        quality: { type: 'string', description: '8k, 4k, 1080p60, 1080p, 720p, 480p or 360p (default 1080p)' },
+        output_dir: { type: 'string', description: 'Optional absolute output directory' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await bilibiliDownload(args.target, {
+          page: args.page,
+          quality: args.quality,
+          outputDir: args.output_dir,
+        }))
+      },
+    }),
+    defineTool({
+      name: 'bili_send_comment',
+      description: 'Send a top-level comment on a Bilibili video. Requires a saved account (bili_login or Settings).',
+      parameters: {
+        target: { type: 'string', required: true, description: 'BV id, av id, or a bilibili.com video URL' },
+        message: { type: 'string', required: true, description: 'Comment text' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await bilibiliSendComment(args.target, args.message))
+      },
+    }),
+    defineTool({
+      name: 'bili_send_danmaku',
+      description:
+        'Send a danmaku on a Bilibili video at a time offset. Requires a saved account. mode: 1 scroll, 4 bottom, 5 top.',
+      parameters: {
+        target: { type: 'string', required: true, description: 'BV id, av id, or a bilibili.com video URL' },
+        message: { type: 'string', required: true, description: 'Danmaku text' },
+        at_seconds: { type: 'number', description: 'Video time offset in seconds (default 0)' },
+        page: { type: 'number', description: 'Video page (分 P), starting at 1 (default 1)' },
+        mode: { type: 'number', description: '1 scroll, 4 bottom, 5 top (default 1)' },
+        color: { type: 'string', description: 'Hex color such as #FFFFFF (default white)' },
+        font_size: { type: 'number', description: 'Font size, default 25' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await bilibiliSendDanmaku(args.target, args.message, args.at_seconds, {
+          page: args.page,
+          mode: args.mode,
+          color: args.color,
+          fontSize: args.font_size,
+        }))
+      },
+    }),
+    defineTool({
+      name: 'mail_config',
+      description:
+        'Read or update the mail accounts used by the mail_* tools. There is no mail form in Settings: call this with accounts, e.g. { "defaultAccount": "main", "accounts": { "main": { "email": "...", "password": "app-password", "provider": "auto" } } }. Passwords are masked when reading; send "***" or omit a password to keep the saved one.',
+      parameters: {
+        defaultAccount: { type: 'string', description: 'Default account name' },
+        accounts: { type: 'object', additionalProperties: true, description: 'Account map keyed by name; provider auto|imap|gmail|graph, plus email/password/host/port/tls/smtp*/clientId/clientSecret/tenant' },
+        timeoutSeconds: { type: 'number', description: 'Network timeout in seconds (default 30)' },
+        removeAccount: { type: 'string', description: 'Remove one account by name' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        if (Object.keys(args).length === 0) {
+          return JSON.stringify(sanitizeMailConfig(await readMailConfig()), null, 2)
+        }
+        const next = await updateMailConfig(args)
+        return JSON.stringify(sanitizeMailConfig(next), null, 2)
+      },
+    }),
+    defineTool({
+      name: 'mail_accounts',
+      description: 'List configured mail accounts and the provider/authentication mail-cli resolved for each.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return mailResultText(await mailAccounts(PLUGIN_ROOT))
+      },
+    }),
+    defineTool({
+      name: 'mail_doctor',
+      description: 'Diagnose mail provider detection; with connect=true it also performs a real IMAP login. Use after mail_config when setup fails.',
+      parameters: {
+        connect: { type: 'boolean', description: 'Also try a real connection/login (default false)' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return mailResultText(await mailDoctor(PLUGIN_ROOT, args.connect === true))
+      },
+    }),
+    defineTool({
+      name: 'mail_folders',
+      description: 'List mail folders with total and unread counts for one account.',
+      parameters: {
+        account: { type: 'string', description: 'Account name; default account when omitted' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return mailResultText(await mailFolders(PLUGIN_ROOT, args.account))
+      },
+    }),
+    defineTool({
+      name: 'mail_list',
+      description:
+        'List mail messages. Filter by folder, unread/seen/flagged, from/to/subject/text/body and since/before dates. Returns IDs usable with mail_read and mail_mark.',
+      parameters: {
+        account: { type: 'string', description: 'Account name' },
+        folder: { type: 'string', description: 'Folder, default INBOX' },
+        limit: { type: 'number', description: 'Maximum messages, default 20' },
+        unread: { type: 'boolean', description: 'Only unread' },
+        seen: { type: 'boolean', description: 'Only read' },
+        flagged: { type: 'boolean', description: 'Only flagged' },
+        since: { type: 'string', description: 'Start date YYYY-MM-DD' },
+        before: { type: 'string', description: 'End date YYYY-MM-DD' },
+        from: { type: 'string', description: 'Sender contains' },
+        to: { type: 'string', description: 'Recipient contains' },
+        subject: { type: 'string', description: 'Subject contains' },
+        text: { type: 'string', description: 'Text contains' },
+        body: { type: 'string', description: 'Body contains' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return mailResultText(await mailList(PLUGIN_ROOT, args))
+      },
+    }),
+    defineTool({
+      name: 'mail_search',
+      description: 'Search mail messages with the same filters as mail_list, using the CLI search command.',
+      parameters: {
+        account: { type: 'string', description: 'Account name' },
+        folder: { type: 'string', description: 'Folder, default INBOX' },
+        limit: { type: 'number', description: 'Maximum messages, default 20' },
+        unread: { type: 'boolean', description: 'Only unread' },
+        seen: { type: 'boolean', description: 'Only read' },
+        flagged: { type: 'boolean', description: 'Only flagged' },
+        since: { type: 'string', description: 'Start date YYYY-MM-DD' },
+        before: { type: 'string', description: 'End date YYYY-MM-DD' },
+        from: { type: 'string', description: 'Sender contains' },
+        to: { type: 'string', description: 'Recipient contains' },
+        subject: { type: 'string', description: 'Subject contains' },
+        text: { type: 'string', description: 'Text contains' },
+        body: { type: 'string', description: 'Body contains' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return mailResultText(await mailSearch(PLUGIN_ROOT, args))
+      },
+    }),
+    defineTool({
+      name: 'mail_read',
+      description: 'Read one mail message by ID, optionally saving attachments and returning raw HTML.',
+      parameters: {
+        id: { type: 'string', required: true, description: 'Message ID from mail_list/mail_search' },
+        folder: { type: 'string', description: 'Folder the message is in' },
+        save_attachments: { type: 'boolean', description: 'Download attachments' },
+        attach_dir: { type: 'string', description: 'Attachment directory' },
+        html: { type: 'boolean', description: 'Include raw HTML' },
+        account: { type: 'string', description: 'Account name' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return mailResultText(await mailRead(PLUGIN_ROOT, args.id, {
+          folder: args.folder,
+          saveAttachments: args.save_attachments === true,
+          attachDir: args.attach_dir,
+          html: args.html === true,
+          account: args.account,
+        }))
+      },
+    }),
+    defineTool({
+      name: 'mail_send',
+      description: 'Send a mail message. Only use when the user explicitly asks to send. Supports cc/bcc and file attachments.',
+      parameters: {
+        to: { type: 'string', required: true, description: 'Recipient address(es), comma-separated' },
+        subject: { type: 'string', description: 'Subject' },
+        text: { type: 'string', description: 'Plain text body' },
+        html: { type: 'string', description: 'HTML body' },
+        cc: { type: 'string', description: 'Cc addresses' },
+        bcc: { type: 'string', description: 'Bcc addresses' },
+        attachments: { type: 'array', items: { type: 'string' }, description: 'Absolute attachment file paths' },
+        account: { type: 'string', description: 'Account name' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return mailResultText(await mailSend(PLUGIN_ROOT, {
+          to: args.to,
+          subject: args.subject,
+          text: args.text,
+          html: args.html,
+          cc: args.cc,
+          bcc: args.bcc,
+          attachments: args.attachments,
+          account: args.account,
+        }))
+      },
+    }),
+    defineTool({
+      name: 'mail_mark',
+      description: 'Mark one or more messages as read/unread/flagged/unflagged/answered.',
+      parameters: {
+        ids: { type: 'string', required: true, description: 'Comma-separated message IDs' },
+        seen: { type: 'boolean', description: 'Mark read' },
+        unseen: { type: 'boolean', description: 'Mark unread' },
+        flag: { type: 'boolean', description: 'Flag' },
+        unflag: { type: 'boolean', description: 'Unflag' },
+        answered: { type: 'boolean', description: 'Mark answered' },
+        folder: { type: 'string', description: 'Folder' },
+        account: { type: 'string', description: 'Account name' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return mailResultText(await mailMark(PLUGIN_ROOT, args.ids, {
+          seen: args.seen === true,
+          unseen: args.unseen === true,
+          flag: args.flag === true,
+          unflag: args.unflag === true,
+          answered: args.answered === true,
+          folder: args.folder,
+          account: args.account,
+        }))
+      },
+    }),
+    defineTool({
+      name: 'mail_log',
+      description: 'Read the local send/receive log maintained by mail-cli.',
+      parameters: {
+        limit: { type: 'number', description: 'Maximum records, default 50' },
+        direction: { type: 'string', description: 'in or out' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return mailResultText(await mailLog(PLUGIN_ROOT, args.limit, args.direction))
+      },
+    }),
+    defineTool({
+      name: 'mail_cli',
+      description:
+        'Advanced mail-cli escape hatch: run any command, e.g. ["reply","ID","--text","..."], ["forward","ID","--to","..."], ["watch","--once"], ["auth","login","--manual"] or ["auth","status"]. Use for OAuth and streaming commands not covered by dedicated tools.',
+      parameters: {
+        args: { type: 'array', items: { type: 'string' }, required: true, description: 'Command and flags, one array item per token' },
+        stdin: { type: 'string', description: 'Optional stdin text for interactive commands' },
+        timeout_ms: { type: 'number', description: 'Timeout in milliseconds, default 60000' },
+        needs_config: { type: 'boolean', description: 'False for commands like version that work without a config' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return mailResultText(await mailCli(PLUGIN_ROOT, args.args, {
+          stdin: args.stdin,
+          timeoutMs: args.timeout_ms,
+          needsConfig: args.needs_config,
+        }))
+      },
+    }),
+    defineTool({
+      name: 'computer_start',
+      description:
+        'Start desktop control: temporarily replace the Windows pointer with the Millennium Edition millennium_base.cur and enable computer_mouse/computer_keyboard. A low-level hook blocks physical mouse movement/clicks/wheel while active; injected DSH events still pass. computer_stop or Ctrl+E restores the normal pointer and releases the hook.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await startComputer(PLUGIN_ROOT))
+      },
+    }),
+    defineTool({
+      name: 'computer_stop',
+      description: 'Stop desktop control, release the exclusive mouse hook, and restore the normal Windows pointer and cursor scheme.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        return JSON.stringify(await stopComputer(PLUGIN_ROOT, 'tool'))
+      },
+    }),
+    defineTool({
+      name: 'computer_status',
+      description: 'Report whether the computer-use overlay is running, whether Ctrl+E stopped it, and the current physical cursor position.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await computerStatus(PLUGIN_ROOT))
+      },
+    }),
+    defineTool({
+      name: 'computer_screenshot',
+      description:
+        'Capture a PNG screenshot for the agent to inspect with read_image. Use sparingly: one confirmation per target is enough; re-read only after a window move, interruption, target change, or failed action. Defaults to the primary screen; all=true captures the whole virtual desktop; x/y/width/height captures a region. Returns physical coordinates and size.',
+      parameters: {
+        path: { type: 'string', description: 'Optional absolute PNG path' },
+        all: { type: 'boolean', description: 'Capture every monitor (virtual desktop)' },
+        x: { type: 'number', description: 'Region left in physical pixels' },
+        y: { type: 'number', description: 'Region top in physical pixels' },
+        width: { type: 'number', description: 'Region width' },
+        height: { type: 'number', description: 'Region height' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await computerScreenshot(PLUGIN_ROOT, args))
+      },
+    }),
+    defineTool({
+      name: 'computer_mouse',
+      description:
+        'Control the mouse, query/drag windows, and verify native controls without full screenshots. Window actions: windows (list), drag_window (standard title bar, keeps new position), ui_tree, ui_verify (UIA rect + small cropped screenshot for read_image), ui_click, ui_set_value. Mouse actions: move, click, double_click, right_click, drag, scroll. Coordinates are physical screen pixels; moves use slow-fast-slow easing by default.',
+      parameters: {
+        action: { type: 'string', required: true, description: 'windows | drag_window | ui_tree | ui_verify | ui_click | ui_set_value | move | click | double_click | right_click | drag | scroll' },
+        x: { type: 'number', description: 'Target/start X in physical pixels' },
+        y: { type: 'number', description: 'Target/start Y in physical pixels' },
+        to_x: { type: 'number', description: 'Drag end X' },
+        to_y: { type: 'number', description: 'Drag end Y' },
+        dx: { type: 'number', description: 'drag_window horizontal offset (default 120)' },
+        dy: { type: 'number', description: 'drag_window vertical offset (default 60)' },
+        caption_height: { type: 'number', description: 'Optional title bar height override for drag_window' },
+        button: { type: 'string', description: 'left (default), right or middle' },
+        count: { type: 'number', description: 'Click count, default 1' },
+        amount: { type: 'number', description: 'Scroll wheel steps (positive up)' },
+        duration_ms: { type: 'number', description: 'Smooth move duration, default 260ms' },
+        title: { type: 'string', description: 'Window title filter (contains)' },
+        process: { type: 'string', description: 'Process name filter (contains)' },
+        hwnd: { type: 'number', description: 'Window handle from a previous windows listing' },
+        max_depth: { type: 'number', description: 'ui_tree maximum depth, default 4' },
+        max_nodes: { type: 'number', description: 'ui_tree maximum nodes, default 120' },
+        name: { type: 'string', description: 'UIA element name (exact first, then contains)' },
+        automation_id: { type: 'string', description: 'UIA AutomationId filter' },
+        control_type: { type: 'string', description: 'UIA ControlType filter, e.g. Button or Edit' },
+        index: { type: 'number', description: 'Match index when several UIA elements match' },
+        value: { type: 'string', description: 'ValuePattern value for ui_set_value' },
+        padding: { type: 'number', description: 'ui_verify crop padding in pixels, default 8' },
+        output_path: { type: 'string', description: 'Optional absolute PNG path for ui_verify' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await computerMouse(PLUGIN_ROOT, args))
+      },
+    }),
+    defineTool({
+      name: 'computer_steps',
+      description:
+        'Run multiple mouse, keyboard, UIA, wait and screenshot steps in one call, sequentially, without returning to the model between steps. Starts desktop control when needed and releases it at the end unless keep_open is true. Step action examples: move, click, double_click, right_click, drag, scroll, ui_click, ui_set_value, type, key, hotkey, wait, screenshot.',
+      parameters: {
+        steps: {
+          type: 'array',
+          required: true,
+          items: { type: 'object', additionalProperties: true },
+          description: 'Ordered step objects; each has action plus that action\'s normal fields (x, y, text, key, keys, amount, duration_ms, ...). wait uses ms.',
+        },
+        stop_on_error: { type: 'boolean', description: 'Stop the sequence on the first failed step; default true' },
+        keep_open: { type: 'boolean', description: 'Leave desktop control running after the sequence; default false when this tool started it' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const steps = Array.isArray(args.steps) ? args.steps : []
+        if (steps.length === 0) throw new Error('steps must contain at least one step')
+        const startedHere = (await computerStatus(PLUGIN_ROOT)).overlayRunning !== true
+        if (startedHere) await startComputer(PLUGIN_ROOT)
+        const results = []
+        let failure = null
+        const mouseActions = new Set(['move', 'click', 'double_click', 'right_click', 'drag', 'scroll', 'windows', 'drag_window', 'ui_tree', 'ui_verify', 'ui_click', 'ui_set_value'])
+        const keyboardActions = new Set(['type', 'key', 'hotkey'])
+        try {
+          for (let index = 0; index < steps.length; index += 1) {
+            const step = steps[index]
+            const action = typeof step?.action === 'string' ? step.action : ''
+            try {
+              if (exec?.signal?.aborted) throw new Error('computer_steps aborted')
+              if (action === '') throw new Error(`step ${index} has no action`)
+              let result
+              if (action === 'wait') {
+                const ms = Number(step.ms ?? step.duration_ms ?? 0)
+                if (!Number.isFinite(ms) || ms < 0 || ms > 60000) throw new Error(`step ${index} wait must be 0..60000 ms`)
+                await new Promise(resolve => setTimeout(resolve, ms))
+                result = { waitedMs: ms }
+              } else if (mouseActions.has(action)) {
+                result = await computerMouse(PLUGIN_ROOT, step)
+              } else if (keyboardActions.has(action)) {
+                result = await computerKeyboard(PLUGIN_ROOT, step)
+              } else if (action === 'screenshot') {
+                result = await computerScreenshot(PLUGIN_ROOT, step)
+              } else {
+                throw new Error(`step ${index} has unknown action: ${action}`)
+              }
+              results.push({ index, action, ok: true, result })
+            } catch (error) {
+              failure = { message: String(error?.message ?? error).slice(0, 500) }
+              results.push({ index, action, ok: false, error: failure.message })
+              if (args.stop_on_error !== false) break
+            }
+          }
+        } finally {
+          if (startedHere && args.keep_open !== true) {
+            try { await stopComputer(PLUGIN_ROOT, 'computer_steps') } catch { /* best effort */ }
+          }
+        }
+        return JSON.stringify({ ok: failure === null, startedHere, steps: results, ...(failure === null ? {} : { error: failure }) })
+      },
+    }),
+    defineTool({
+      name: 'self_service_wait',
+      description:
+        'Experimental autonomous-loop wait. Blocks for 1..1800 seconds without a model call, checking the stop file each second; returns stopped=true when <home>/.dsh/session-sync/self-service.stop exists. Only available in the self-service agent preset. Use it when there is no immediate work so the loop does not burn tokens.',
+      parameters: {
+        seconds: { type: 'number', description: 'Seconds to wait; default 300, max 1800' },
+        reason: { type: 'string', description: 'Short reason recorded in the result' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const agent = exec?.agent
+        const preset = ctx.get('agentPresets')?.presetForSession?.(agent?.session)
+          ?? agent?.session?.header?.agentPreset
+        if (preset !== 'self-service') {
+          throw new Error('self_service_wait is only available in the self-service preset')
+        }
+        const seconds = Number(args.seconds ?? 300)
+        if (!Number.isFinite(seconds) || seconds < 1 || seconds > 1800) {
+          throw new Error('seconds must be between 1 and 1800')
+        }
+        const deadline = Date.now() + seconds * 1000
+        const reason = typeof args.reason === 'string' ? args.reason.slice(0, 200) : ''
+        const stopNow = () => {
+          try { ctx.get('goals')?.disarm?.(agent) } catch { /* goal service may be absent */ }
+        }
+        while (Date.now() < deadline) {
+          if (existsSync(SELF_SERVICE_STOP_FILE)) {
+            stopNow()
+            return JSON.stringify({ ok: true, stopped: true, waitedSeconds: Math.round((seconds * 1000 - (deadline - Date.now())) / 1000), reason })
+          }
+          if (exec?.signal?.aborted) throw new Error('self_service_wait aborted')
+          await new Promise(resolve => setTimeout(resolve, Math.min(1000, deadline - Date.now())))
+        }
+        if (existsSync(SELF_SERVICE_STOP_FILE)) stopNow()
+        return JSON.stringify({ ok: true, stopped: existsSync(SELF_SERVICE_STOP_FILE), waitedSeconds: seconds, reason })
+      },
+    }),
+    defineTool({
+      name: 'computer_keyboard',
+      description:
+        'Control the keyboard. action: type (text via clipboard paste), key (one key such as enter or f5), hotkey (such as ctrl+s). Requires the computer overlay; Ctrl+E stops everything.',
+      parameters: {
+        action: { type: 'string', required: true, description: 'type | key | hotkey' },
+        text: { type: 'string', description: 'Text to type' },
+        key: { type: 'string', description: 'One key name, e.g. enter, esc, tab, f5' },
+        keys: { type: 'string', description: 'Hotkey combination, e.g. ctrl+s or alt+tab' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await computerKeyboard(PLUGIN_ROOT, args))
+      },
+    }),
+  ]
+  const computerEnabled = configValue(config.computerEnabled, true) !== false
+  const mailAvailable = existsSync(join(PLUGIN_ROOT, 'bin', 'mail.exe'))
+  const computerUseService = computerEnabled ? ctx.get('computerUse') : undefined
+  const existingComputerProvider = computerUseService !== undefined && computerUseService !== null
+    ? computerUseService.providerName
+    : undefined
+  const computerProviderConflict = computerEnabled
+    && existingComputerProvider !== undefined
+    && existingComputerProvider !== 'better-dsh'
+  for (const tool of tools) {
+    if (!computerEnabled && tool.name.startsWith('computer_')) continue
+    if (computerProviderConflict && tool.name.startsWith('computer_')) continue
+    if (!mailAvailable && tool.name.startsWith('mail_')) continue
+    ctx.effect(() => ctx.tools.register(tool), `session-sync: tool ${tool.name}`)
+  }
+
+  ctx.effect(() => ctx.on('agent/created', (payload) => {
+    const agent = payload?.agent
+    if (agent === undefined || agent === null) return
+    const preset = ctx.get('agentPresets')?.presetForSession?.(agent.session)
+      ?? agent.session?.header?.agentPreset
+    if (preset !== 'self-service') return
+    try {
+      if (typeof agent.session?.append === 'function') {
+        agent.session.append('sandbox/mode', { mode: 'danger-full-access' })
+      }
+    } catch (error) {
+      ctx.logger?.warn?.('better-dsh: self-service sandbox switch failed', error)
+    }
+    try {
+      ctx.get('approval')?.setPolicy?.(agent, 'never')
+    } catch (error) {
+      ctx.logger?.warn?.('better-dsh: self-service approval switch failed', error)
+    }
+  }), 'better-dsh: self-service permissions')
+
+  const promptService = ctx.get('systemPrompt')
+  if (promptService !== undefined && promptService !== null && typeof promptService.section === 'function') {
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.app-operations',
+        order: 71,
+        text: APP_OPERATIONS_PROMPT(join(PLUGIN_ROOT, 'app-operations')),
+      }),
+      'better-dsh: app operations prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.bilibili',
+        order: 72,
+        text: BILIBILI_PROMPT,
+      }),
+      'better-dsh: bilibili prompt',
+    )
+    if (mailAvailable) {
+      ctx.effect(
+        () => promptService.section({
+          name: 'better-dsh.mail',
+          order: 73,
+          text: MAIL_PROMPT,
+        }),
+        'better-dsh: mail prompt',
+      )
+    } else {
+      ctx.effect(
+        () => promptService.section({
+          name: 'better-dsh.mail-missing',
+          order: 73,
+          text: MAIL_MISSING_PROMPT,
+        }),
+        'better-dsh: mail missing prompt',
+      )
+    }
+    if (!computerEnabled) {
+      ctx.effect(
+        () => promptService.section({
+          name: 'better-dsh.computer-disabled',
+          order: 74,
+          text: COMPUTER_DISABLED_PROMPT,
+        }),
+        'better-dsh: computer disabled prompt',
+      )
+    } else if (computerProviderConflict) {
+      ctx.effect(
+        () => promptService.section({
+          name: 'better-dsh.computer-conflict',
+          order: 74,
+          text: `${COMPUTER_CONFLICT_PROMPT}\nRegistered provider: ${String(existingComputerProvider)}`,
+        }),
+        'better-dsh: computer conflict prompt',
+      )
+    } else {
+      ctx.effect(
+        () => promptService.section({
+          name: 'better-dsh.computer',
+          order: 74,
+          text: COMPUTER_PROMPT,
+        }),
+        'better-dsh: computer prompt',
+      )
+    }
+  }
+  if (computerEnabled && !computerProviderConflict) {
+    if (computerUseService !== undefined && computerUseService !== null && typeof computerUseService.register === 'function') {
+      ctx.effect(
+        () => {
+          try {
+            return computerUseService.register('better-dsh')
+          } catch (error) {
+            ctx.logger?.warn?.('better-dsh: computerUse provider already registered', error)
+            return () => {}
+          }
+        },
+        'better-dsh: computerUse provider',
+      )
+    }
+  } else if (computerProviderConflict) {
+    ctx.logger?.warn?.(`better-dsh: computerUse provider "${String(existingComputerProvider)}" already owns the slot; computer tools are disabled`)
+  }
+  ctx.effect(
+    () => () => { void stopComputer(PLUGIN_ROOT, 'plugin-unload') },
+    'better-dsh: computer cleanup',
+  )
+
+  // v0.1.0 picked the profile directory as its fallback target and registered
+  // it as a Workspace. Remove exactly that artifact; imported session logs stay
+  // in the store as ungrouped sessions.
+  void repairProfileImports(ctx)
+  // Earlier builds imported sessions before the managed registry existed;
+  // adopt sessions whose cwd is an imported folder so they can be deleted.
+  void adoptImportedSessions(ctx)
+  // First-paint startup screen: injected into index.html before the app mounts.
+  installStartupSplash(ctx)
+}
+
+/**
+ * Read one splash asset, re-reading it only when its mtime changes.
+ * @param {string} relativePath - file name beside this host half.
+ * @returns {() => string} current text, or '' when unreadable.
+ */
+function makeAssetReader(relativePath) {
+  const file = join(PLUGIN_ROOT, relativePath)
+  let cached = null
+  return () => {
+    try {
+      const stat = statSync(file)
+      if (cached === null || cached.mtimeMs !== stat.mtimeMs) {
+        cached = { mtimeMs: stat.mtimeMs, text: readFileSync(file, 'utf8') }
+      }
+      return cached.text
+    } catch {
+      return ''
+    }
+  }
+}
+
+/**
+ * Inject the Better DSH startup screen through the web server's index transform.
+ * Runs once per browser session; the injected runtime removes itself and unlocks
+ * scrolling, and a 9 second inline fail-safe releases the page if it never starts.
+ * @param {object} ctx - host context.
+ */
+function installStartupSplash(ctx) {
+  let server
+  try {
+    server = ctx.get('webServer')
+  } catch {
+    server = undefined
+  }
+  if (server === undefined || server === null
+    || typeof server.register !== 'function'
+    || typeof server.tapIndex !== 'function') {
+    ctx.logger?.warn?.('better-dsh: webServer unavailable; startup screen injection skipped')
+    return
+  }
+
+  const readCss = makeAssetReader('splash.css')
+  const readJs = makeAssetReader('splash.js')
+  const disposers = []
+  splashDiagnostics.webServer = true
+
+  const send = (res, type, text) => {
+    const body = Buffer.from(text, 'utf8')
+    res.writeHead(200, {
+      'Content-Type': type,
+      'Cache-Control': 'no-store',
+      'Content-Length': String(body.length),
+    })
+    res.end(body)
+  }
+
+  disposers.push(server.register({
+    kind: 'exact',
+    path: '/better-dsh/splash.css',
+    handler: (req, res) => {
+      send(res, 'text/css; charset=utf-8', readCss())
+    },
+  }))
+  disposers.push(server.register({
+    kind: 'exact',
+    path: '/better-dsh/splash.js',
+    handler: (req, res) => {
+      send(res, 'application/javascript; charset=utf-8', readJs())
+    },
+  }))
+
+  const critical = '<style id="better-dsh-critical">'
+    + 'html.bds-lock,html.bds-lock body{overflow:hidden!important}'
+    + 'html.bds-lock body{background:#f3efe6!important}'
+    + '#better-dsh-splash{position:fixed;inset:0;z-index:2147483000;background:#f3efe6}'
+    + '</style>'
+
+  const bootstrap = '<script>(function(){try{'
+    + 'var force=/(?:\\?|&)bds-splash=1(?:&|$)/.test(location.search);'
+    + 'var shown=false;try{shown=sessionStorage.getItem("better-dsh:splash:shown")==="1"}catch(e){}'
+    + 'if(!force&&shown){var r=document.getElementById("better-dsh-splash");if(r&&r.parentNode)r.parentNode.removeChild(r);return;}'
+    + 'document.documentElement.classList.add("bds-lock");'
+    + 'window.__BETTER_DSH_SPLASH_BOOT__="index";'
+    + 'setTimeout(function(){try{if(window.__BETTER_DSH_SPLASH_RUNNING__===true)return;var n=document.getElementById("better-dsh-splash");if(n&&n.parentNode)n.parentNode.removeChild(n);document.documentElement.classList.remove("bds-lock");if(document.body)document.body.style.overflow="";window.__BETTER_DSH_SPLASH_FAILED__=true;}catch(e){}},9000);'
+    + '}catch(e){}})()</script>'
+
+  const head = '<link rel="stylesheet" href="/better-dsh/splash.css">' + critical
+  const body = '<div id="better-dsh-splash" class="bds-boot"></div>'
+    + bootstrap
+    + '<script defer src="/better-dsh/splash.js"></script>'
+
+  disposers.push(server.tapIndex((html) => {
+    if (typeof html !== 'string' || html.length === 0) return html
+    splashDiagnostics.injectionCalls += 1
+    splashDiagnostics.lastIndexLength = html.length
+    splashDiagnostics.lastInjectedAt = new Date().toISOString()
+    if (html.includes('/better-dsh/splash.js')) return html
+    let out = html
+    if (out.includes('</head>')) out = out.replace('</head>', head + '</head>')
+    else out = head + out
+    if (out.includes('<body>')) out = out.replace('<body>', '<body>' + body)
+    else if (out.includes('</body>')) out = out.replace('</body>', body + '</body>')
+    else out += body
+    return out
+  }))
+
+  ctx.effect(() => () => {
+    for (const dispose of disposers) {
+      try {
+        dispose()
+      } catch {
+        // Disposal must never break another plugin's teardown.
+      }
+    }
+  })
+
+  ctx.logger?.info?.('better-dsh: startup screen injected into index.html')
+}
+
+/**
+ * Remove Workspaces an early build created for the profile directory. Matches
+ * only the profile directory plus this bundle's "导入：" title prefix.
+ * @param {object} ctx - host context.
+ */
+async function repairProfileImports(ctx) {
+  const registry = ctx.get('workspaceRegistry')
+  if (registry === undefined) return
+  let removed = 0
+  for (const workspace of [...registry.list()]) {
+    if (!looksLikeProfileDirectory(workspace.path)) continue
+    const title = String(workspace.title ?? '')
+    if (!title.startsWith('导入：') && !title.startsWith('导入:')) continue
+    try {
+      await registry.delete(workspace.id)
+      removed += 1
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: could not remove a stray profile workspace: ${error?.message ?? String(error)}`)
+    }
+  }
+  if (removed > 0) {
+    ctx.logger?.info?.(`session-sync: removed ${removed} stray workspace(s) created by an early import into the profile directory`)
+  }
+}
+
+/** Whether a path is the running profile directory (DSH_HOME/profiles/<name>). */
+function looksLikeProfileDirectory(path) {
+  return typeof path === 'string' && path.length > 0 && /[\\/]\.dsh[\\/]profiles[\\/][^\\/]+[\\/]?$/iu.test(resolve(path))
+}
+
+const TEXT_OUTPUT = {
+  schema: { type: 'string' },
+  render: (_args, value) => [{ type: 'text', text: value }],
+}
+
+/**
+ * Build one portable archive for a stored session.
+ * @param {object} ctx - host context.
+ * @param {object} config - resolved config.
+ * @param {string} sessionId - session to export.
+ * @param {boolean} includeWorkspace - whether to walk the session working directory.
+ * @param {AbortSignal} [signal] - cancellation.
+ */
+async function buildArchive(ctx, config, sessionId, includeWorkspace, signal) {
+  const { header, events } = await readStoredSession(ctx, sessionId, signal)
+  if (header.isSeeded === true) {
+    throw new SessionSyncError(
+      'seeded-unsupported',
+      'this session inherits history from another session (fork/subagent); export the parent session instead',
+      400,
+    )
+  }
+  try {
+    await recordManaged('exported', String(sessionId), typeof header.cwd === 'string' ? { cwd: header.cwd } : {})
+  } catch (error) {
+    ctx.logger?.warn?.(`session-sync: could not record the exported session: ${error?.message ?? String(error)}`)
+  }
+  const title = titleOf(events)
+  let workspace = { included: false }
+  if (includeWorkspace && typeof header.cwd === 'string' && header.cwd.length > 0) {
+    workspace = await collectWorkspace(header.cwd, config, signal)
+  }
+  const attachmentArchive = await exportSessionAttachments(ctx, events, config, signal)
+  const document = {
+    format: FORMAT,
+    version: FORMAT_VERSION,
+    exportedAt: new Date().toISOString(),
+    session: { header: plainHeader(header), events },
+    attachments: attachmentArchive.manifest,
+    attachmentsMissing: attachmentArchive.missing,
+    workspace: workspace.included
+      ? {
+          included: true,
+          root: workspace.root,
+          files: workspace.files.map((file) => ({ path: file.path, size: file.data.byteLength })),
+          skipped: workspace.skipped,
+        }
+      : { included: false },
+  }
+  return {
+    document,
+    files: workspace.included ? workspace.files : [],
+    attachments: attachmentArchive.files,
+  }
+}
+
+/**
+ * Pack the session document and workspace files into one standard zip.
+ * @param {object} document - session.json contents.
+ * @param {{ path: string, data: Buffer }[]} files - workspace files.
+ * @param {{ path: string, data: Buffer }[]} [attachments] - image attachment files.
+ * @returns {Buffer} the zip archive.
+ */
+function buildZip(document, files, attachments = []) {
+  const entries = [{
+    name: 'session.json',
+    data: Buffer.from(JSON.stringify(document), 'utf8'),
+  }]
+  for (const file of files) {
+    entries.push({ name: `workspace/${file.path}`, data: file.data })
+  }
+  for (const attachment of attachments) {
+    if (typeof attachment?.path !== 'string' || !(attachment.data instanceof Uint8Array)) continue
+    entries.push({ name: attachment.path, data: Buffer.from(attachment.data) })
+  }
+  return createZip(entries)
+}
+
+/**
+ * Read a session's committed logical log, flushing a live session first.
+ * @param {object} ctx - host context.
+ * @param {string} sessionId - session to read.
+ * @param {AbortSignal} [signal] - cancellation.
+ */
+async function readStoredSession(ctx, sessionId, signal) {
+  const sessions = ctx.get('sessions')
+  const live = sessions?.get(sessionId)
+  if (live !== undefined) await sessions.flush(live)
+  signal?.throwIfAborted()
+  const persistence = ctx.get('sessionPersistence')
+  let handle
+  try {
+    handle = await persistence.open(sessionId, 'read', { signal })
+  } catch (error) {
+    if (error instanceof SessionPersistenceNotFoundError) {
+      throw new SessionSyncError('session-not-found', `session ${sessionId} was not found`, 404)
+    }
+    throw error
+  }
+  try {
+    const { events } = await handle.read(0, undefined, { signal })
+    return { header: handle.header, events }
+  } finally {
+    await handle.close()
+  }
+}
+
+/** The immutable header as a plain JSON object (the current physical shape). */
+function plainHeader(header) {
+  return {
+    version: header.version,
+    id: header.id,
+    createdAt: header.createdAt,
+    ...(header.cwd !== undefined ? { cwd: header.cwd } : {}),
+    ...(header.parentSession !== undefined ? { parentSession: header.parentSession } : {}),
+    isSeeded: header.isSeeded,
+    ...(header.origin !== undefined ? { origin: header.origin } : {}),
+    delegationDepth: header.delegationDepth ?? 0,
+    ...(header.agentPreset !== undefined ? { agentPreset: header.agentPreset } : {}),
+  }
+}
+
+/** The latest log-backed title, or an empty string. */
+function titleOf(events) {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]
+    if (event?.type === 'session/title' && typeof event?.data?.title === 'string') return event.data.title
+  }
+  return ''
+}
+
+/**
+ * Walk one directory into archive entries. Symbolic links and excluded
+ * directory names are recorded in `skipped`; exceeding the configured file
+ * count or total byte budget fails the export with an explicit error instead
+ * of silently omitting files.
+ */
+async function collectWorkspace(root, config, signal) {
+  const files = []
+  const skipped = []
+  let bytes = 0
+  const used = new Set()
+
+  const walk = async (dir) => {
+    signal?.throwIfAborted()
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      skipped.push({ path: relative(root, dir), reason: `unreadable: ${error?.message ?? String(error)}` })
+      return
+    }
+    for (const entry of entries) {
+      signal?.throwIfAborted()
+      const abs = join(dir, entry.name)
+      const rel = relative(root, abs).split(sep).join('/')
+      if (used.size >= config.maxWorkspaceFiles) {
+        throw new SessionSyncError(
+          'workspace-too-many-files',
+          `the workspace has more than ${config.maxWorkspaceFiles} files (reached ${rel}); raise maxWorkspaceFiles or exclude that directory`,
+          413,
+        )
+      }
+      if (entry.isSymbolicLink()) {
+        skipped.push({ path: rel, reason: 'symbolic link' })
+        continue
+      }
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) {
+          skipped.push({ path: rel, reason: 'excluded directory' })
+          continue
+        }
+        await walk(abs)
+        continue
+      }
+      if (!entry.isFile()) continue
+      let data
+      try {
+        data = await readFile(abs)
+      } catch (error) {
+        skipped.push({ path: rel, reason: `unreadable: ${error?.message ?? String(error)}` })
+        continue
+      }
+      if (bytes + data.byteLength > config.maxWorkspaceBytes) {
+        throw new SessionSyncError(
+          'workspace-too-large',
+          `workspace files exceed ${config.maxWorkspaceBytes} bytes at ${rel}; raise maxWorkspaceBytes in the plugin configuration`,
+          413,
+        )
+      }
+      bytes += data.byteLength
+      used.add(rel)
+      files.push({ path: rel, data })
+    }
+  }
+
+  await walk(root)
+  return { included: true, root, files, skipped }
+}
+
+/** Whether the bytes start with a ZIP local/empty-archive signature. */
+function isZip(bytes) {
+  return bytes.length >= 4
+    && bytes[0] === 0x50
+    && bytes[1] === 0x4b
+    && (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07)
+}
+
+/**
+ * Import one archive as a new stored session in its own workspace.
+ * @param {object} ctx - host context.
+ * @param {object} config - resolved config.
+ * @param {Uint8Array} bytes - archive bytes.
+ * @param {AbortSignal} [signal] - cancellation.
+ */
+async function importArchive(ctx, config, bytes, signal) {
+  const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  let archive
+  let workspaceFiles
+  let attachmentEntries = new Map()
+  if (isZip(input)) {
+    let entries
+    try {
+      entries = readZip(input, { maxTotalBytes: config.maxArchiveBytes })
+    } catch (error) {
+      throw new SessionSyncError('bad-archive', `the zip could not be read: ${error?.message ?? String(error)}`, 400)
+    }
+    const sessionEntry = entries.find((entry) => entry.name === 'session.json')
+    if (sessionEntry === undefined) {
+      throw new SessionSyncError('bad-archive', 'the zip has no session.json', 400)
+    }
+    try {
+      archive = JSON.parse(sessionEntry.data.toString('utf8'))
+    } catch {
+      throw new SessionSyncError('bad-archive', 'session.json is not valid JSON', 400)
+    }
+    workspaceFiles = entries
+      .filter((entry) => entry.name.startsWith('workspace/'))
+      .map((entry) => ({ path: entry.name.slice('workspace/'.length), data: entry.data }))
+    attachmentEntries = new Map(
+      entries
+        .filter((entry) => entry.name.startsWith('attachments/'))
+        .map((entry) => [entry.name, entry.data]),
+    )
+  } else {
+    try {
+      archive = JSON.parse(new TextDecoder().decode(input))
+    } catch {
+      throw new SessionSyncError('bad-archive', 'the file is not a .zip or a legacy .dshsync document', 400)
+    }
+    const legacy = Array.isArray(archive?.workspace?.files) ? archive.workspace.files : []
+    workspaceFiles = legacy.map((file) => ({
+      path: String(file?.path ?? ''),
+      data: file?.encoding === 'base64'
+        ? Buffer.from(String(file?.data ?? ''), 'base64')
+        : Buffer.from(String(file?.data ?? ''), 'utf8'),
+    }))
+  }
+  if (archive?.format !== FORMAT || archive.version !== FORMAT_VERSION) {
+    throw new SessionSyncError(
+      'unsupported-archive',
+      `unsupported archive format; expected ${FORMAT} version ${FORMAT_VERSION}`,
+      400,
+    )
+  }
+  const header = archive.session?.header
+  const events = archive.session?.events
+  if (header === undefined || !Array.isArray(events) || events.length === 0) {
+    throw new SessionSyncError('bad-archive', 'the archive has no session header or no events', 400)
+  }
+  if (header.isSeeded === true) {
+    throw new SessionSyncError('seeded-unsupported', 'forked or inherited sessions cannot be imported yet', 400)
+  }
+  for (let index = 0; index < events.length; index += 1) {
+    if (events[index]?.seq !== index) {
+      throw new SessionSyncError('bad-archive', `event ${index} breaks the contiguous sequence`, 400)
+    }
+  }
+  signal?.throwIfAborted()
+
+  const included = workspaceFiles.length > 0 || archive.workspace?.included === true
+  const suffix = `${stamp()}-${safeName(header.id).slice(-8)}-${randomUUID().slice(0, 4)}`
+  const targetDir = join(effectiveImportRoot(config), `imported-${suffix}`)
+  await mkdir(targetDir, { recursive: true })
+  let writtenFiles = 0
+  let writtenBytes = 0
+  if (included) {
+    for (const file of workspaceFiles) {
+      signal?.throwIfAborted()
+      const destination = containedPath(targetDir, file?.path)
+      if (destination === undefined) {
+        throw new SessionSyncError('bad-archive', `archive entry escapes the target folder: ${String(file?.path)}`, 400)
+      }
+      await mkdir(dirname(destination), { recursive: true })
+      await writeFile(destination, file.data)
+      writtenFiles += 1
+      writtenBytes += file.data.byteLength
+    }
+  }
+
+  const newId = SessionId(randomUUID())
+  const newHeader = {
+    version: SESSION_FORMAT_VERSION,
+    id: newId,
+    createdAt: Date.now(),
+    cwd: targetDir,
+    isSeeded: false,
+    delegationDepth: 0,
+  }
+  const preservedPreset = await resolvePreset(ctx, header.agentPreset)
+  if (preservedPreset !== undefined) newHeader.agentPreset = preservedPreset
+
+  const restored = await restoreSessionAttachments(ctx, events, archive, attachmentEntries, signal)
+  const imported = rewriteSessionReferences(restored.events, header.id, newId)
+  Session.create(newId, imported, newHeader)
+
+  const persistence = ctx.get('sessionPersistence')
+  const handle = await persistence.create(newHeader, { signal })
+  try {
+    await handle.append(imported)
+    await handle.flush()
+  } finally {
+    await handle.close()
+  }
+  ctx.get('sessionProjectionCache')?.coldSnapshot(newHeader, SessionLogOffset(0), imported)
+
+  const title = titleOf(imported)
+  let workspaceAttached = false
+  const registry = ctx.get('workspaceRegistry')
+  if (registry !== undefined) {
+    try {
+      let workspace = await registry.resolveByPath(targetDir)
+      if (workspace === undefined) {
+        workspace = await registry.create(targetDir, workspaceTitle(title))
+      }
+      await workspace.attachSession(newId)
+      workspaceAttached = true
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: stored session ${newId} but workspace membership failed: ${error?.message ?? String(error)}`)
+    }
+  }
+  try {
+    await recordManaged('imported', String(newId), { cwd: targetDir })
+  } catch (error) {
+    ctx.logger?.warn?.(`session-sync: could not record the imported session: ${error?.message ?? String(error)}`)
+  }
+
+  return {
+    ok: true,
+    sessionId: newId,
+    title,
+    cwd: targetDir,
+    workspaceAttached,
+    workspaceIncluded: included,
+    filesWritten: writtenFiles,
+    bytesWritten: writtenBytes,
+    attachmentsImported: restored.stats.attachmentsImported,
+    attachmentsAlreadyPresent: restored.stats.attachmentsAlreadyPresent,
+    attachmentsMissing: restored.stats.attachmentsMissing,
+    imagesReplaced: restored.stats.imagesReplaced,
+    sourceSessionId: header.id,
+  }
+}
+
+/** The default import root: a sibling of the default workspace under Documents. */
+function defaultImportRoot() {
+  const documents = join(homedir(), 'Documents')
+  return existsSync(documents) ? join(documents, 'deepseek-harness', 'imports') : join(homedir(), 'dsh-imports')
+}
+
+/** Read one config value that may be a volatile reference. */
+function configValue(value, fallback) {
+  if (value !== null && typeof value === 'object' && typeof value.get === 'function') {
+    const current = value.get()
+    return current === undefined || current === null ? fallback : current
+  }
+  return value === undefined || value === null ? fallback : value
+}
+
+/** The effective directory that receives imported sessions. */
+function effectiveImportRoot(config) {
+  const raw = configValue(config.importRoot, '')
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : defaultImportRoot()
+}
+
+/** The settings as the browser and tools read them. */
+function settingsSnapshot(config) {
+  const raw = configValue(config.importRoot, '')
+  return {
+    importRoot: typeof raw === 'string' ? raw : '',
+    effectiveImportRoot: effectiveImportRoot(config),
+    defaultImportRoot: defaultImportRoot(),
+    includeWorkspaceByDefault: configValue(config.includeWorkspaceByDefault, true) !== false,
+    deletionEnabled: configValue(config.deletionEnabled, false) === true,
+    showManagedBadge: configValue(config.showManagedBadge, true) !== false,
+    showRestartButton: configValue(config.showRestartButton, true) !== false,
+    computerEnabled: configValue(config.computerEnabled, true) !== false,
+  }
+}
+
+/** Directory holding session-sync's own bookkeeping. */
+function stateDirectory() {
+  return process.env.DSH_SESSION_SYNC_STATE_DIR || join(homedir(), '.dsh', 'session-sync')
+}
+
+/** The file recording sessions this plugin exported or imported. */
+function stateFile() {
+  return join(stateDirectory(), 'state.json')
+}
+
+/** Read the managed-session registry; an unreadable or malformed file counts as empty. */
+async function readState() {
+  try {
+    const raw = JSON.parse(await readFile(stateFile(), 'utf8'))
+    if (raw !== null && typeof raw === 'object' && raw.managed !== null && typeof raw.managed === 'object') {
+      return { managed: raw.managed }
+    }
+  } catch {
+    // Missing or damaged bookkeeping never blocks the primary operation.
+  }
+  return { managed: {} }
+}
+
+/** Write the managed-session registry durably. */
+async function writeState(state) {
+  const file = stateFile()
+  await mkdir(dirname(file), { recursive: true })
+  await writeFile(file, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+}
+
+/** Record one exported or imported session. */
+async function recordManaged(kind, sessionId, extra = {}) {
+  const state = await readState()
+  state.managed[sessionId] = { kind, at: new Date().toISOString(), ...extra }
+  await writeState(state)
+}
+
+/** Forget one managed session. */
+async function forgetManaged(sessionId) {
+  const state = await readState()
+  if (state.managed[sessionId] === undefined) return
+  delete state.managed[sessionId]
+  await writeState(state)
+}
+
+/**
+ * Scan every stored session for a readable log and attachment integrity.
+ * @param {object} ctx - host context.
+ * @returns {{ total: number, totalBytes: number, attachmentImages: number, attachmentsMissing: number, attachmentMissingSessions: object[], corrupt: Array<{ id: string, title: string, error: string }>, checkedAt: string }}
+ */
+async function scanSessions(ctx) {
+  const persistence = ctx.get('sessionPersistence')
+  const query = ctx.get('sessionQuery')
+  if (persistence === undefined || query === undefined) {
+    throw new SessionSyncError('unavailable', 'session services are unavailable', 503)
+  }
+  const snapshots = await persistence.list()
+  let totalBytes = 0
+  let attachmentImages = 0
+  let attachmentsMissing = 0
+  const attachmentMissingSessions = []
+  const corrupt = []
+  for (const snapshot of snapshots) {
+    const id = snapshot?.header?.id
+    if (typeof id !== 'string') continue
+    if (typeof snapshot.sizeBytes === 'number') totalBytes += snapshot.sizeBytes
+    try {
+      await query.readSession(id)
+      const handle = await persistence.open(id, 'read')
+      try {
+        const { events } = await handle.read(0, undefined, {})
+        const audit = await auditSessionAttachments(ctx, events)
+        attachmentImages += audit.images
+        attachmentsMissing += audit.missing
+        if (audit.missing > 0) attachmentMissingSessions.push({ id, missing: audit.missing })
+      } finally {
+        await handle.close()
+      }
+    } catch (error) {
+      let title = ''
+      try {
+        const snapshotTitle = await query.readTitle(id)
+        if (snapshotTitle !== undefined && snapshotTitle !== null && typeof snapshotTitle.title === 'string') {
+          title = snapshotTitle.title
+        }
+      } catch {
+        // A title is optional in the report.
+      }
+      corrupt.push({
+        id,
+        title,
+        error: String(error?.message ?? error).slice(0, 300),
+      })
+    }
+  }
+  lastCorrupt.clear()
+  for (const item of corrupt) lastCorrupt.add(item.id)
+  return {
+    total: snapshots.length,
+    totalBytes,
+    attachmentImages,
+    attachmentsMissing,
+    attachmentMissingSessions,
+    corrupt,
+    checkedAt: new Date().toISOString(),
+  }
+}
+
+/**
+ * The managed-session list with titles for the settings page.
+ * @param {object} ctx - host context.
+ * @param {object} config - resolved config.
+ */
+async function managedSnapshot(ctx, config) {
+  const state = await readState()
+  const query = ctx.get('sessionQuery')
+  const sessions = []
+  for (const [id, meta] of Object.entries(state.managed)) {
+    let title = ''
+    if (query !== undefined && typeof query.readTitle === 'function') {
+      try {
+        const snapshot = await query.readTitle(id)
+        if (snapshot !== undefined && snapshot !== null && typeof snapshot.title === 'string') title = snapshot.title
+      } catch {
+        // A missing or unreadable session stays listed so it can be removed.
+      }
+    }
+    sessions.push({ id, title, cwd: typeof meta?.cwd === 'string' ? meta.cwd : '' })
+  }
+  return {
+    enabled: configValue(config.deletionEnabled, false) === true,
+    ids: sessions.map(session => session.id),
+    sessions,
+  }
+}
+
+/**
+ * Delete one session this plugin exported or imported: remove its import
+ * workspace registration (the folder is kept), detach it from other
+ * workspaces, remove its stored log directory, and forget it.
+ * @param {object} ctx - host context.
+ * @param {object} config - resolved config.
+ * @param {unknown} rawSessionId - session to delete.
+ * @param {AbortSignal} [signal] - cancellation.
+ */
+async function deleteManagedSession(ctx, config, rawSessionId, signal) {
+  if (configValue(config.deletionEnabled, false) !== true) {
+    throw new SessionSyncError('deletion-disabled', 'enable deletion in Settings → Better DSH first', 403)
+  }
+  const sessionId = typeof rawSessionId === 'string' ? rawSessionId : String(rawSessionId ?? '')
+  if (sessionId.length === 0) throw new SessionSyncError('bad-request', 'sessionId is required', 400)
+  const state = await readState()
+  if (state.managed[sessionId] === undefined && !lastCorrupt.has(sessionId)) {
+    throw new SessionSyncError('not-managed', 'only sessions exported or imported by session-sync, or found corrupt by a health scan, can be deleted here', 403)
+  }
+  const agents = ctx.get('agents')
+  const agent = agents === undefined ? undefined : agents.get(sessionId)
+  if (agent !== undefined && agent !== null && agent.status === 'running') {
+    throw new SessionSyncError('session-live', 'this session is running; stop it before deleting', 409)
+  }
+  const persistence = ctx.get('sessionPersistence')
+  let location
+  try {
+    const snapshot = await persistence.stat(sessionId, { signal })
+    location = snapshot?.location?.path
+  } catch (error) {
+    if (error instanceof SessionPersistenceNotFoundError) {
+      throw new SessionSyncError('session-not-found', `session ${sessionId} was not found`, 404)
+    }
+    throw error
+  }
+  if (typeof location !== 'string' || location.length === 0) {
+    throw new SessionSyncError('no-location', 'this session has no stored log to delete', 409)
+  }
+  const directory = dirname(location)
+  if (!isSessionDirectory(directory)) {
+    throw new SessionSyncError('unsafe-path', 'refusing to delete an unexpected storage directory', 409)
+  }
+  let removedWorkspace = false
+  const registry = ctx.get('workspaceRegistry')
+  if (registry !== undefined) {
+    for (const workspace of [...registry.list()]) {
+      if (!Array.isArray(workspace.sessionIds) || !workspace.sessionIds.includes(sessionId)) continue
+      const importedHere = basename(workspace.path).startsWith('imported-')
+        && typeof state.managed[sessionId]?.cwd === 'string'
+        && resolve(workspace.path) === resolve(state.managed[sessionId].cwd)
+        && workspace.sessionIds.length === 1
+      try {
+        if (importedHere) {
+          await registry.delete(workspace.id)
+          removedWorkspace = true
+        } else {
+          await workspace.detachSession(sessionId)
+        }
+      } catch (error) {
+        ctx.logger?.warn?.(`session-sync: workspace cleanup failed for ${workspace.id}: ${error?.message ?? String(error)}`)
+      }
+    }
+  }
+  await rm(directory, { recursive: true, force: true })
+  await forgetManaged(sessionId)
+  lastCorrupt.delete(sessionId)
+  return { ok: true, sessionId, removedWorkspace, folderKept: removedWorkspace, path: directory }
+}
+
+/** Whether a directory sits directly under a sessions store (`.../sessions/<project>/<id>`). */
+function isSessionDirectory(directory) {
+  const resolved = resolve(directory)
+  return basename(dirname(resolved)) === 'sessions' || basename(dirname(dirname(resolved))) === 'sessions'
+}
+
+/**
+ * Add earlier imports to the managed registry. A session's working directory
+ * under an `imported-*` folder is this plugin's own layout, so its header is
+ * enough to recognize it without reading event logs.
+ * @param {object} ctx - host context.
+ */
+async function adoptImportedSessions(ctx) {
+  const persistence = ctx.get('sessionPersistence')
+  if (persistence === undefined) return
+  try {
+    const state = await readState()
+    let changed = false
+    for (const snapshot of await persistence.list()) {
+      const header = snapshot?.header
+      const id = header?.id
+      const cwd = header?.cwd
+      if (typeof id !== 'string' || typeof cwd !== 'string') continue
+      const leaf = basename(cwd)
+      const parent = basename(dirname(cwd))
+      if (!leaf.startsWith('imported-')) continue
+      if (parent !== 'imported-sessions' && !/^imported-\d{8}-\d{6}-/u.test(leaf)) continue
+      if (state.managed[id] !== undefined) continue
+      state.managed[id] = { kind: 'imported', at: new Date().toISOString(), cwd, adopted: true }
+      changed = true
+    }
+    if (changed) await writeState(state)
+  } catch (error) {
+    ctx.logger?.warn?.(`session-sync: could not adopt earlier imported sessions: ${error?.message ?? String(error)}`)
+  }
+}
+
+/**
+ * Persist settings through the config editor so they survive a restart and
+ * update in place (both fields are volatile).
+ * @param {object} ctx - host context.
+ * @param {object} config - resolved config with volatile references.
+ * @param {{ importRoot?: unknown, includeWorkspaceByDefault?: unknown }} patch - requested changes.
+ */
+async function saveSettings(ctx, config, patch) {
+  const entry = ctx.fiber === undefined ? undefined : ctx.fiber.entry
+  const editor = ctx.get('configEditor')
+  if (entry === undefined || entry === null || editor === undefined) {
+    throw new SessionSyncError('settings-unavailable', 'this profile cannot save plugin settings', 409)
+  }
+  const change = {}
+  if (patch !== null && typeof patch === 'object' && typeof patch.importRoot === 'string') {
+    const value = patch.importRoot.trim()
+    if (value.length > 0 && !isAbsolute(value)) {
+      throw new SessionSyncError('invalid-path', 'the import root must be an absolute path', 400)
+    }
+    if (value.length > 0) {
+      try {
+        await mkdir(value, { recursive: true })
+      } catch (error) {
+        throw new SessionSyncError('invalid-path', `cannot create the import root: ${error?.message ?? String(error)}`, 400)
+      }
+    }
+    change.importRoot = value
+  }
+  if (patch !== null && typeof patch === 'object' && typeof patch.includeWorkspaceByDefault === 'boolean') {
+    change.includeWorkspaceByDefault = patch.includeWorkspaceByDefault
+  }
+  if (patch !== null && typeof patch === 'object' && typeof patch.deletionEnabled === 'boolean') {
+    change.deletionEnabled = patch.deletionEnabled
+  }
+  for (const key of ['showManagedBadge', 'showRestartButton', 'computerEnabled']) {
+    if (patch !== null && typeof patch === 'object' && typeof patch[key] === 'boolean') {
+      change[key] = patch[key]
+    }
+  }
+  if (Object.keys(change).length === 0) {
+    throw new SessionSyncError('bad-request', 'no setting to update', 400)
+  }
+  await editor.edit(entry, current => ({ ...current, ...change }))
+  return settingsSnapshot(config)
+}
+
+/**
+ * Flush live sessions, then schedule a detached restart of the desktop app.
+ * The helper waits for the HTTP response, stops this app by executable name,
+ * and starts the same executable again.
+ * @param {object} ctx - host context.
+ */
+async function scheduleRestart(ctx) {
+  const sessions = ctx.get('sessions')
+  if (sessions !== undefined) {
+    for (const session of sessions.list()) {
+      try {
+        await sessions.flush(session)
+      } catch (error) {
+        ctx.logger?.warn?.(`session-sync: flush before restart failed: ${error?.message ?? String(error)}`)
+      }
+    }
+  }
+  if (process.platform !== 'win32') {
+    throw new SessionSyncError('unsupported', 'restart is implemented for Windows only', 501)
+  }
+  const executable = process.env.DSH_NODE_EXECUTABLE || process.execPath
+  if (!/\.exe$/iu.test(executable)) {
+    throw new SessionSyncError('unsupported', 'cannot resolve the desktop executable', 500)
+  }
+  const processName = basename(executable).replace(/\.exe$/iu, '')
+  if (!/deepseek harness/iu.test(processName)) {
+    throw new SessionSyncError('unsupported', `refusing to restart an unexpected executable: ${executable}`, 500)
+  }
+  const quotedPath = executable.replace(/'/gu, "''")
+  const quotedName = processName.replace(/'/gu, "''")
+  const script = [
+    'Start-Sleep -Milliseconds 1500',
+    `$name = '${quotedName}'`,
+    'Get-Process -Name $name -ErrorAction SilentlyContinue | Stop-Process -Force',
+    'Start-Sleep -Milliseconds 900',
+    `Start-Process -FilePath '${quotedPath}'`,
+    'Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue',
+  ].join('\r\n')
+  const scriptPath = join(tmpdir(), `dsh-restart-${randomUUID()}.ps1`)
+  await writeFile(scriptPath, script, 'utf8')
+  const child = spawn('powershell.exe', [
+    '-NoProfile',
+    '-WindowStyle', 'Hidden',
+    '-ExecutionPolicy', 'Bypass',
+    '-File', scriptPath,
+  ], {
+    detached: true,
+    stdio: 'ignore',
+    windowsHide: true,
+  })
+  child.unref()
+}
+
+/** Resolve the archive's agent preset locally, or undefined when it is absent. */
+async function resolvePreset(ctx, id) {
+  if (typeof id !== 'string' || id.length === 0) return undefined
+  const presets = ctx.get('agentPresets')
+  if (presets === undefined) return undefined
+  try {
+    const preset = await presets.resolve(id)
+    return preset === undefined || preset === null ? undefined : id
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Rewrite references to the archived session's own id so the imported copy is
+ * self-consistent. Delivery markers and job ownership record the owning
+ * session id inside committed events; keeping the source id there makes the
+ * stored log fail the format's "delivery marker names the wrong Session" check.
+ * Only exact string values change, so message text and references to other
+ * sessions stay untouched.
+ * @param {readonly object[]} events - archived events.
+ * @param {unknown} from - source session id.
+ * @param {unknown} to - new session id.
+ * @returns events with own-session references replaced.
+ */
+function rewriteSessionReferences(events, from, to) {
+  if (typeof from !== 'string' || from.length === 0 || from === to) return [...events]
+  return events.map(event => rewriteReference(event, from, to))
+}
+
+/** Deep-copy one value, replacing exact string matches of `from`. */
+function rewriteReference(value, from, to) {
+  if (typeof value === 'string') return value === from ? to : value
+  if (Array.isArray(value)) return value.map(item => rewriteReference(item, from, to))
+  if (value !== null && typeof value === 'object') {
+    const next = {}
+    for (const [key, nested] of Object.entries(value)) next[key] = rewriteReference(nested, from, to)
+    return next
+  }
+  return value
+}
+
+/** Resolve one archive path inside `root`, or undefined when it escapes. */
+function containedPath(root, raw) {
+  if (typeof raw !== 'string' || raw.length === 0) return undefined
+  const normalized = raw.split('\\').join('/')
+  if (normalized.startsWith('/') || /^[A-Za-z]:/.test(normalized)) return undefined
+  if (normalized.split('/').includes('..')) return undefined
+  const absolute = resolve(root, ...normalized.split('/'))
+  const inside = relative(root, absolute)
+  if (inside === '' || inside.startsWith('..') || isAbsolute(inside)) return undefined
+  return absolute
+}
+
+/** One safe filename fragment. */
+function safeName(value) {
+  return String(value).replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'session'
+}
+
+/** A local timestamp fragment for imported folders. */
+function stamp() {
+  const now = new Date()
+  const pad = (value) => String(value).padStart(2, '0')
+  return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+}
+
+/** A short, human-readable workspace title from an imported session title. */
+function workspaceTitle(title) {
+  const trimmed = typeof title === 'string' && title.trim().length > 0 ? title.trim() : '导入的会话'
+  return `导入：${trimmed.slice(0, 60)}`
+}
+
+/** JSON response helper. */
+function json(value, status = 200) {
+  return new Response(JSON.stringify(value), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store, no-transform' },
+  })
+}
+
+/** Map a thrown failure to an opaque browser response. */
+function failure(error) {
+  if (error instanceof SessionSyncError || error instanceof AttachmentArchiveError || error instanceof UndoError) {
+    return json({ ok: false, error: { code: error.code, message: error.message } }, error.status)
+  }
+  return json({ ok: false, error: { code: 'internal', message: 'session sync failed' } }, 500)
+}
+
+/**
+ * Read the whole request body into one buffer, bounded by `limit` bytes.
+ * Returns undefined as soon as the body would exceed the limit.
+ * @param {Request} request - the browser request.
+ * @param {number} limit - largest accepted body.
+ * @param {AbortSignal} signal - request cancellation.
+ */
+async function readBounded(request, limit, signal) {
+  const declared = Number(request.headers.get('content-length') ?? Number.NaN)
+  if (declared > limit) {
+    await request.body?.cancel()
+    return undefined
+  }
+  let buffer = new Uint8Array(Number.isSafeInteger(declared) && declared >= 0 ? declared : 0)
+  let total = 0
+  if (request.body !== null) {
+    const reader = request.body.getReader()
+    const stop = () => { reader.cancel(signal.reason).catch(() => undefined) }
+    signal.addEventListener('abort', stop, { once: true })
+    try {
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        const end = total + chunk.value.byteLength
+        if (end > limit) {
+          await reader.cancel()
+          return undefined
+        }
+        if (end > buffer.byteLength) {
+          const grown = new Uint8Array(Math.min(limit, Math.max(end, buffer.byteLength * 2)))
+          grown.set(buffer.subarray(0, total))
+          buffer = grown
+        }
+        buffer.set(chunk.value, total)
+        total = end
+      }
+    } finally {
+      signal.removeEventListener('abort', stop)
+    }
+  }
+  signal.throwIfAborted()
+  return total === buffer.byteLength ? buffer : buffer.subarray(0, total)
+}

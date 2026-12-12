@@ -1,0 +1,9 @@
+node_modules/
+bin/mail.exe
+*.zip
+*.log
+*.tmp
+*.token
+*.dpapi
+.env
+.env.*

@@ -1,0 +1,128 @@
+# 更好的dsh（dsh-session-sync）
+
+DeepSeek Harness 的会话迁移与桌面增强 bundle。
+
+## 功能
+
+### 会话迁移
+
+- 导出完整会话（消息、工具调用与结果）为单个标准 `.zip`：`session.json` + 可选 `workspace/` + 可选 `attachments/`（图片附件字节）；
+- 导入后作为独立会话和独立工作区出现，可直接续聊；图片附件会恢复到本地附件库；缺失时会明确降级为 `[image unavailable: ...]` 文本，不会留下悬空引用。
+- 支持设置导入根目录、默认打包工作区、受管会话删除和会话体检；
+- 旧 `.dshsync` 文件仍可导入。
+
+### 本轮撤回
+
+- 每次发送用户消息前自动快照工作区（排除 `.git`、`node_modules`、`.dsh`，受 `maxUndoFiles` / `maxUndoBytes` 限制）；
+- 最近一条用户消息的复制键旁出现“撤回本轮”：确认后恢复本轮开始前的工作区文件，并在该消息之前 fork 一个回滚会话；原会话保留；
+- 只保留最近一轮快照；外部工具已经造成的影响（已发邮件、已发评论等）无法撤销。
+
+### 全局点击特效
+
+- 任意左键点击在鼠标位置播放全圆环 + 四角星 + 暖光，低透明度；
+- 圆环更小、无 3/4 缺口；尊重 `prefers-reduced-motion`；不拦截点击。
+
+### 应用操作逻辑
+
+- 每个应用一个文件：`app-operations/<应用>.md`，同一应用的不同操作分节记录；
+- 只记录怎么操作（步骤、选择器、坑），不记录账号、密码、Token、聊天内容或隐私数据；
+- 有外部副作用的操作（发送、付款、删除、退群）在目标或意图不明确时先询问；
+- 成功且用户确认后才更新操作文件；
+- host 会通过 `better-dsh.app-operations` 提示词段告知 AI 这些文件的位置和使用规则；
+- 构建发行包时会把现有的 `app-operations/` 一并打入。
+
+### 实验性全自助 preset
+
+- 独立 bundle：`@local/dsh-self-service-preset`，新会话手动选 **Self-service (experimental)**；
+- **首次启动、中断、恢复或 fork 后不会自动开始**：必须等用户发送新的直接要求；`update_goal resume` 只能由真人授权；
+- 自动设 full access + approval never；高风险操作由模型自行 `ask_user_question`；
+- goal 使用极大轮次上限，空闲时用 `self_service_wait` 阻塞等待（默认 300 秒，最大 1800 秒），不消耗模型调用；
+- 停止文件出现时 `self_service_wait` 会 disarm goal，避免下一轮自动继续；
+- `~/.dsh/session-sync/self-service.stop` 或会话停止按钮终止；
+- 高风险询问是提示词级，不是硬性 host guard；实验性、风险自负。
+
+### 启动画面
+
+- 黑白灰、密集四角星背景、彩色 3/4 圆环、`Hello World!` 打字与加载点；
+- 点击“新会话”或任意位置时，在鼠标位置播放低透明度圆环/星尘/暖光；切换会话不再使用整屏光带；
+- 全界面使用与启动页一致的暖黄 token；尊重 `prefers-reduced-motion`；
+- 可在设置里预览；不写入会话。
+
+### Bilibili 工具
+
+- `bili_video`、`bili_search`、`bili_popular`、`bili_comments`、`bili_danmaku`、`bili_cover`、`bili_live`；
+- 账号：`bili_login` / `bili_logout` / `bili_whoami`，也可在设置里用账号密码登录；
+- 字幕、DASH 下载（需要 ffmpeg 合并时提示）、发送评论/弹幕；
+- 未实现视频上传。
+
+### 邮件工具
+
+内置的邮件桥接使用 Go 构建的 `bin/mail.exe`，通过 agent 工具使用，设置页不提供邮件表单。公开发行包默认不包含该二进制（上游未声明再分发许可）；本地构建或自行编译后放入 `bin/mail.exe` 即可启用：
+
+- `mail_config` / `mail_accounts` / `mail_doctor`；
+- `mail_folders` / `mail_list` / `mail_search` / `mail_read` / `mail_send` / `mail_mark` / `mail_log`；
+- `mail_cli` 透传 reply/forward/watch/auth 等高级命令；
+- 支持 IMAP/SMTP 自动识别、Gmail API、Microsoft Graph；OAuth 需要浏览器或手动回调。
+
+### 计算机控制（Windows）
+
+- `computer_start` / `computer_stop`：临时把系统光标替换为本项目内置的 Millennium Edition `millennium_base.cur`，停止后恢复原光标方案；Ctrl+E 紧急停止；
+- 独占鼠标：控制期间低级鼠标钩子吞掉物理移动/点击/滚轮，仅放行 DSH 注入事件；询问前先 `computer_stop` 释放，Ctrl+E 仍可停；
+- `computer_screenshot`：主屏/全桌面/区域截图；
+- `computer_mouse`：平滑 **慢→快→慢** 移动、点击/双击/右键/拖拽/滚轮；
+- 无图窗口操作：`windows`（窗口列表、DWM 真实矩形、DPI、showCmd）、`drag_window`（标准标题栏，保留新位置）；
+- UIA：`ui_tree`、`ui_verify`（UIA 矩形 + 小块裁剪截图）、`ui_click`、`ui_set_value`；
+- `computer_steps`：一次调用顺序执行多步鼠标/键盘/UIA/等待/截图；需要时自动开始控制，结束时自动释放，返回每步结果；
+  示例：`{"steps":[{"action":"move","x":800,"y":600},{"action":"click"},{"action":"type","text":"hi"},{"action":"key","key":"enter"}],"keep_open":false}`；
+- 读图节流：确认一次后按 UIA/窗口几何继续，只有窗口移动、焦点中断、目标变化或动作失败时再读图。
+
+设置页“计算机控制工具”可单独关闭：关闭后不注册 `computer_*` 工具，并释放 `computerUse` 提供者槽位。
+
+## 缺失能力提示（给 AI）
+
+当某个能力不可用时，host 会通过 `systemPrompt.section` 给 AI 注入对应的提示段，而不是让 AI 猜测工具是否存在：
+
+- `better-dsh.mail-missing`：`bin/mail.exe` 不存在时注入；告诉 AI 不要声称能收发邮件，并给出 Go 构建步骤；
+- `better-dsh.computer-disabled`：设置里关闭 `computerEnabled` 时注入；告诉 AI 不要尝试桌面控制，并提示去设置开启；
+- `better-dsh.computer-conflict`：已有其他 `computerUse` provider 时注入；告诉 AI 不要混用两套控制工具，先关闭另一套。
+
+这些提示不是用户在设置里填写的，而是由 `index.js` 里的 `MAIL_MISSING_PROMPT` / `COMPUTER_DISABLED_PROMPT` / `COMPUTER_CONFLICT_PROMPT` 常量控制。要补充内容，编辑对应常量并重新安装插件即可；不要用普通聊天消息去“教会”AI 这些能力边界。
+
+## 安装
+
+在 Plugin Manager 中安装本目录，或：
+
+```bash
+dsh plugin install /path/to/session-sync
+```
+
+客户端插件需要刷新一次页面。
+
+## 配置
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `maxArchiveBytes` | 512 MiB | 单次导入请求大小上限 |
+| `maxWorkspaceBytes` | 256 MiB | 单次导出工作区总大小上限 |
+| `maxWorkspaceFiles` | 5000 | 单次导出工作区文件数上限 |
+| `maxAttachmentBytes` | 256 MiB | 单次导出图片附件总字节上限；缺失的附件会记录并降级为占位，不阻断整个导出 |
+| `undoEnabled` | true | 发送用户消息前自动快照工作区，并提供本轮回滚 |
+| `maxUndoFiles` | 50000 | 单次撤回快照的最大文件数；超过则不提供该轮撤回 |
+| `maxUndoBytes` | 512 MiB | 单次撤回快照的最大字节数；超过则不提供该轮撤回 |
+| `importRoot` | 空 | 导入根目录；空则用默认位置 |
+| `includeWorkspaceByDefault` | true | 导出对话框默认勾选工作区 |
+| `deletionEnabled` | false | 允许删除受管会话 |
+| `showManagedBadge` | true | 侧边栏显示已同步徽标 |
+| `showRestartButton` | true | 侧边栏显示重启按钮 |
+| `computerEnabled` | true | 注册计算机控制工具并占用 `computerUse` 槽位 |
+
+## 安全
+
+- 计算机控制会真实移动鼠标、点击和输入；只在用户明确要求时使用；
+- Ctrl+E 会停止并恢复光标，工具在重新 `computer_start` 前拒绝执行；
+- `ui_click` / `ui_set_value` 只对可访问的原生控件生效；Electron/Chromium 网页内容通常不暴露 UIA；
+- 不要把密码、cookie 或邮件授权码写入普通会话消息。
+
+## 许可
+
+本项目代码使用 MIT。随附的第三方光标、邮件 CLI 和依赖见 `THIRD_PARTY_NOTICES.md`；发行前请确认这些资源的再分发许可。

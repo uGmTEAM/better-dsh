@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "更好的dsh",
+    "description": "Beyond session sync: export/import complete sessions with optional workspace files, a managed-session list, guarded deletion, and a session health scan for corrupt logs. Import each session into its own workspace at a configurable location."
+  }
+}
