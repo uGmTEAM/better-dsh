@@ -34,6 +34,11 @@ import {
   restoreSessionAttachments,
 } from './attachments-archive.js'
 import { createUndoManager, UndoError } from './undo.js'
+import { recordAppOperation } from './app-operations.js'
+import { localizeScreen, observeScreen } from './screen-analysis.js'
+import {
+  addObserverBox, clearObserverBoxes, listObserverBoxes, observeObserverBoxes, removeObserverBox,
+} from './observer-boxes.js'
 import {
   authState as bilibiliAuthState,
   comments as bilibiliComments,
@@ -129,16 +134,35 @@ The Better DSH plugin exposes desktop computer-use tools. Use them only when the
 - While computer control is active, a low-level mouse hook blocks physical mouse movement/clicks/wheel; injected computer_mouse events still pass. Ctrl+E remains the emergency keyboard stop. Call computer_stop when done or before asking.
 - Prefer UIA (ui_click, ui_set_value) and keyboard shortcuts over physical mouse movement; batch a target's steps after one confirmation, avoid repeated screenshots, and keep one foreground window throughout.
 - For multi-step work, call computer_steps once with ordered steps (mouse, keyboard, UIA, wait, screenshot); it starts desktop control when needed and releases it at the end unless keep_open is true, and returns per-step results.
+- For games, use game_observe/screen_localize first: dHash + templates + OCR; only call read_image or include_image when the state is unknown/uncertain. Prefer DOM/UIA for browser/native UI, and do not take an image for every action.
+- After confirming a button position, add an observer box with an AI-chosen name at its top-left via observer_box_add, and observe it with observer_observe (change/state/crop) instead of re-reading the whole screen. Boxes are click-through, user-visible, multi-box, TTL-bound, and can relocalize via a template; set auto_relocate=false when the button appearance changes but its function stays the same. Use include_image only when the crop is needed.
 - Be conservative: do not delete, purchase, send messages, or change settings unless the user explicitly asked for that exact action. Never enter passwords/secrets unless the user provided them for this task. If the user presses Ctrl+E, stop and report it.
 - Before asking the user anything (including ask_user_question) or handing control back, call computer_stop to release the pointer and any exclusive-input lock; never leave the mouse captured while waiting for an answer.`
 
+/** Full observer/window-anchor workflow, injected at session initialization. */
+const OBSERVER_PROMPT = `## Observer boxes and window-relative localization
+This is the complete toolchain for observing buttons/targets without repeatedly reading the whole screen.
+- Windows: computer_mouse action=windows returns hwnd/process/title/DWM rect. hwnd is the preferred anchor; process+title is the fallback when the window restarts. The observer overlay follows window moves by querying Win32 geometry, not by screenshots.
+- Localize once: use ui_tree/ui_verify for native controls, or game_observe/screen_localize with templates/OCR for web, Electron or games. Keep one template when the button may move or the window may resize.
+- Add a box: observer_box_add{name,x,y,width,height}. Name is shown at the top-left and is AI-chosen. For a window anchor pass window:{hwnd?,process?,title?,space:"window"|"client",resize:"vision"|"ratio"|"fixed",hide_when_minimized}. With window set, x/y/width/height are relative to the chosen space, not screen coordinates. Use space:"window" for coordinates measured from the window's DWM frame such as a screenshot crop; use space:"client" for coordinates measured from the client-area origin.
+- No-image positioning: after the initial relative button coordinates are known, moving the window requires NO screenshot or recognition. Call observer_observe{mode:"position"} to read updated absolute box positions; the overlay also follows the window automatically.
+- Resize policy: resize:"vision" (default) uses the box template to re-localize only when the window size changes; without a template the box is marked stale and must be recalibrated. resize:"ratio" scales relative coordinates; resize:"fixed" keeps pixels. Ordinary moves never invoke vision. For a button whose appearance changes but function stays the same (play/pause, next-video), set auto_relocate:false so the box stays fixed and does not relocalize on appearance changes.
+- Observe: observer_observe{mode:"change"} returns a hash/change flag for each box; mode:"state" adds OCR; mode:"crop" or include_image:true saves only box crops; mode:"position" does no screenshot. Never include the whole screen when a box is enough.
+- Lifecycle: multiple boxes, TTL (default 300 seconds), observer_box_list, observer_box_remove, observer_box_clear. Boxes are click-through and visible to both LLM and user. Minimized/missing windows hide their boxes. Screenshots temporarily hide the overlay so boxes/labels never pollute recognition.
+- Full loop for a button: windows/localize -> observer_box_add -> observer_observe{mode:"position"} (optionally change/state/crop) -> perform the action -> observer_observe -> app_operation_record. Record only the operation recipe/verification; never record tokens, chat content or private data. Start with computer_start for input, and computer_stop before asking the user.
+- If no box is needed, game_observe/screen_localize are still the lower-level tools. For a pure window-geometry target, skip images entirely after calibration.
+- Card games: use one window-anchored observer box per hand/board slot so table movement needs no image. Recognize a card by rank/suit/cost/frame first, then a per-card art template, then name OCR only if the name is actually visible, then slot/order/deck context. Store reusable per-game templates under app-operations/templates/<game>/. A card may have no visible name or its art may be partially covered: use a masked template (maskPath; white = visible pixels, black = ignored) plus exposed suit/rank/cost/corners; try partial art matching and return candidates with confidence. If candidates remain ambiguous, ask the user instead of guessing or acting; never infer a hidden card solely from its position. Card-library templates should include full art, rank/suit/cost crops and masks, and an anchor for each slot.`
+
+
 /** Prompt section that points the agent at per-application operation recipes. */
-const APP_OPERATIONS_PROMPT = dir => `## App operation recipesApplication operation recipes live in ${dir}/<App>.md (for example QQ.md).
+const APP_OPERATIONS_PROMPT = dir => `## App operation recipes
+Application operation recipes live in ${dir}/<App>.md (for example QQ.md or a game name).
 - Before operating an application, read its recipe if present; follow the recorded short path and verification.
-- Only record how to operate (steps, selectors, pitfalls), never credentials, tokens, chat content or private data.
-- For side-effecting actions (send, pay, delete, leave), if the target or intent is not explicit, ask before acting.
-- After a verified success, ask the user to confirm before adding or changing a recipe.
-- One file per app; put different operations in separate sections of that file.`
+- Record effective operation segments automatically with app_operation_record after the AI verifies the result; do not ask for routine confirmation.
+- Ask the user only when you are unsure whether a segment/action should be recorded, then call app_operation_record with confirmed=true after confirmation. This is a question about recording, not permission to perform the action.
+- app_operation_record prunes screenshots/observations, failed/no-op actions, duplicate moves and move+click redundancy, and keeps .history versions.
+- Record effective segments including high-risk ones automatically; that is only recording, so still follow the safety rules for executing external/destructive actions.
+- Only record how to operate (steps, preconditions, summaries, pitfalls), never credentials, tokens, chat content, private data or raw screenshots. One file per app/game; sections per operation.`
 
 /** Prompt section shown to the agent when the optional mail binary is absent. */
 const MAIL_MISSING_PROMPT = `## Mail unavailable
@@ -1179,6 +1203,128 @@ export function apply(ctx, config) {
       },
     }),
     defineTool({
+      name: 'app_operation_record',
+      description:
+        'Record an effective application operation segment automatically. The host prunes screenshots/observations, failed/no-op actions, duplicate moves and move+click duplication, and keeps the previous file in app-operations/.history/<app>/. Ask the user only if uncertain whether this segment should be recorded; after confirmation pass confirmed=true. High-risk actions are recorded automatically too (recording choice, not permission to perform them).',
+      parameters: {
+        app: { type: 'string', required: true, description: 'Application/game name; file app-operations/<app>.md' },
+        operation: { type: 'string', required: true, description: 'Operation/section title' },
+        steps: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Raw action steps; observations and redundancy are pruned by the host' },
+        summary: { type: 'string', description: 'Short AI tactical summary; no secrets or private content' },
+        confidence: { type: 'string', description: 'high | medium | low, default high' },
+        uncertain: { type: 'boolean', description: 'True when the AI is unsure whether to record this segment' },
+        confirmed: { type: 'boolean', description: 'True after the user confirms an uncertain recording' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await recordAppOperation(PLUGIN_ROOT, args))
+      },
+    }),
+    defineTool({
+      name: 'game_observe',
+      description:
+        'Capture and analyze a screen region without sending image bytes to the model. Returns a dHash, changed flag, template matches and optional OCR text; unchanged/hash-cached states reuse the prior analysis. Use this before read_image/computer_screenshot, and only request include_image when the state is unknown or the AI is uncertain. OCR can use Windows OCR and Tesseract when available.',
+      parameters: {
+        x: { type: 'number', description: 'Capture region x' },
+        y: { type: 'number', description: 'Capture region y' },
+        width: { type: 'number', description: 'Capture region width' },
+        height: { type: 'number', description: 'Capture region height' },
+        all: { type: 'boolean', description: 'Capture the whole virtual desktop' },
+        roi: { type: 'object', additionalProperties: true, description: 'Crop inside the screenshot: {x,y,width,height}' },
+        templates: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Template list: {name,path,threshold}' },
+        ocr: { type: 'string', description: 'auto | none | windows | tesseract (default auto)' },
+        include_image: { type: 'boolean', description: 'Also return the screenshot path for read_image; use only when uncertain' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await observeScreen(PLUGIN_ROOT, args))
+      },
+    }),
+    defineTool({
+      name: 'screen_localize',
+      description:
+        'Analyze an existing screenshot for template matches, dHash and OCR without calling the model with an image. Use templates for buttons/HUD/map anchors and OCR for numbers/text; only read_image when the localization result is ambiguous.',
+      parameters: {
+        image: { type: 'string', required: true, description: 'Absolute screenshot path' },
+        roi: { type: 'object', additionalProperties: true, description: 'Crop: {x,y,width,height}' },
+        templates: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Template list: {name,path,threshold}' },
+        ocr: { type: 'string', description: 'auto | none | windows | tesseract (default auto)' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await localizeScreen(PLUGIN_ROOT, args))
+      },
+    }),
+    defineTool({
+      name: 'observer_box_add',
+      description:
+        'Add a click-through, topmost observer box on the desktop/game overlay with an AI-chosen name at its top-left. Use after a button position is confirmed, or give coordinates directly. With window, x/y/width/height are relative to that window/client area and the box follows the window without screenshots; hwnd is preferred with process/title fallback. Multiple boxes are allowed, each with a TTL (default 300s). With template_from_box (default true for screen boxes, default false for window boxes), the box is cropped as a template for vision relocalization when the window size changes.',
+      parameters: {
+        name: { type: 'string', required: true, description: 'AI-set label shown at the box top-left; also identifies the box' },
+        x: { type: 'number', required: true, description: 'Box x: absolute screen px without window; relative to window/client when window is set' },
+        y: { type: 'number', required: true, description: 'Box y: absolute screen px without window; relative to window/client when window is set' },
+        width: { type: 'number', required: true, description: 'Box width' },
+        height: { type: 'number', required: true, description: 'Box height' },
+        window: {
+          type: 'object',
+          additionalProperties: true,
+          description: 'Window anchor (no-image positioning): {hwnd?,process?,title?,space:"window"|"client",resize:"vision"|"ratio"|"fixed",hide_when_minimized?}. hwnd preferred; process/title fallback. Moving the window follows geometry without image recognition; resize:vision (default) uses the template only when the window size changes.',
+        },
+        ttl_seconds: { type: 'number', description: 'Time to live, 1..86400; default 300' },
+        template: { type: 'string', description: 'Optional existing template image path' },
+        mask: { type: 'string', description: 'Optional grayscale mask for partial/occluded template matching; white = use, black = ignore; same dimensions as template' },
+        template_from_box: { type: 'boolean', description: 'Crop the box as a template; default true for screen boxes, false for window boxes' },
+        auto_relocate: { type: 'boolean', description: 'Relocalize with the template when observing; default true. Set false to keep the box fixed when the button appearance changes (for example a play/pause or next-video button that changes style but keeps its function).' },
+        threshold: { type: 'number', description: 'Template match threshold 0..1; default 0.8' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await addObserverBox(PLUGIN_ROOT, args))
+      },
+    }),
+    defineTool({
+      name: 'observer_box_remove',
+      description: 'Remove an observer box by AI-set name (or id). Stops the overlay when no boxes remain.',
+      parameters: {
+        name: { type: 'string', required: true, description: 'Box name or id' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await removeObserverBox(String(args.name ?? '')))
+      },
+    }),
+    defineTool({
+      name: 'observer_box_clear',
+      description: 'Remove all observer boxes and stop the overlay.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await clearObserverBoxes())
+      },
+    }),
+    defineTool({
+      name: 'observer_box_list',
+      description: 'List active observer boxes and their coordinates/TTL.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await listObserverBoxes())
+      },
+    }),
+    defineTool({
+      name: 'observer_observe',
+      description:
+        'Observe only the observer boxes (not the full screen): mode position resolves window anchors with no screenshot or image recognition; change/state/crop/auto captures once, relocalizes non-window template boxes, computes per-box hash/change, and optionally OCR or crop. Window anchors follow moves by window geometry; a resize uses template vision when resize:"vision" and a template exists. Box crops are returned only for crop/include_image; the model does not receive the full screenshot.',
+      parameters: {
+        mode: { type: 'string', description: 'position (no image) | change | state | crop | auto (default change)' },
+        include_image: { type: 'boolean', description: 'Also save crops and return paths for read_image; use only when needed' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await observeObserverBoxes(PLUGIN_ROOT, args))
+      },
+    }),
+    defineTool({
       name: 'computer_keyboard',
       description:
         'Control the keyboard. action: type (text via clipboard paste), key (one key such as enter or f5), hotkey (such as ctrl+s). Requires the computer overlay; Ctrl+E stops everything.',
@@ -1204,8 +1350,8 @@ export function apply(ctx, config) {
     && existingComputerProvider !== undefined
     && existingComputerProvider !== 'better-dsh'
   for (const tool of tools) {
-    if (!computerEnabled && tool.name.startsWith('computer_')) continue
-    if (computerProviderConflict && tool.name.startsWith('computer_')) continue
+    if (!computerEnabled && (tool.name.startsWith('computer_') || tool.name.startsWith('game_') || tool.name.startsWith('screen_') || tool.name.startsWith('observer_'))) continue
+    if (computerProviderConflict && (tool.name.startsWith('computer_') || tool.name.startsWith('game_') || tool.name.startsWith('screen_') || tool.name.startsWith('observer_'))) continue
     if (!mailAvailable && tool.name.startsWith('mail_')) continue
     ctx.effect(() => ctx.tools.register(tool), `session-sync: tool ${tool.name}`)
   }
@@ -1293,6 +1439,14 @@ export function apply(ctx, config) {
           text: COMPUTER_PROMPT,
         }),
         'better-dsh: computer prompt',
+      )
+      ctx.effect(
+        () => promptService.section({
+          name: 'better-dsh.observer',
+          order: 75,
+          text: OBSERVER_PROMPT,
+        }),
+        'better-dsh: observer prompt',
       )
     }
   }

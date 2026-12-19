@@ -23,7 +23,7 @@
 2. 输入纯文本；发送前检查输入框内容。
 3. 按 Enter 发送。
 4. 验证：消息出现在右侧气泡，左侧会话预览同步更新，输入框清空。
-5. 只有验证成功且用户确认后，才把新步骤补进本文件。
+5. 有效片段由 `app_operation_record` 自动记录到本文件，旧版本保存在 `.history/`；只有 AI 不确定是否该记录时才询问，不需要常规确认。
 
 优先路径：目标群已在最近会话时，直接点行并从第 1 步开始，不搜索、不重复截图；需要询问用户时先 `computer_stop` 释放鼠标。
 
@@ -32,3 +32,32 @@
 - 点击输入区时偏上会打开“请选择文件”对话框；关闭后再点工具栏下方。
 - 搜索框输入中日文可能乱码；用 ASCII 前缀或最近会话行。
 - 脚本化时先 `AppActivate('QQ')` / `SetForegroundWindow`，避免把文字打进浏览器。
+
+<!-- app-operation: _______ -->
+## 发送按钮观察框
+- recorded: 2026-12-19T07:53:22.509Z
+- confidence: high
+- summary: QQ 群聊输入区右下角发送按钮；窗口锚点模式：x/y 相对窗口 DWM 外框，移动窗口不需要识图，mode=position 更新绝对坐标；窗口大小变化时用模板识图重定位。
+- steps:
+```json
+[
+  {
+    "action": "observer_box_add",
+    "name": "发送",
+    "x": 800,
+    "y": 787,
+    "width": 90,
+    "height": 37,
+    "template": "C:\\Users\\Administrator\\Documents\\deepseek-harness\\imports\\imported-20261212-102258-ec85cd91-6060\\session-sync\\app-operations\\templates\\qq-send-button.png",
+    "window": {
+      "hwnd": 66602,
+      "process": "QQ",
+      "space": "window",
+      "resize": "vision",
+      "hide_when_minimized": true
+    },
+    "auto_relocate": true,
+    "threshold": 0.85
+  }
+]
+```

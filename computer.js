@@ -6,6 +6,7 @@
 
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -18,6 +19,9 @@ const MOUSE_LOCK_PID = join(COMPUTER_DIR, 'mouse-lock.pid')
 const MOUSE_LOCK_STOP = join(COMPUTER_DIR, 'mouse-lock.stop')
 const SHOT_DIR = join(COMPUTER_DIR, 'screenshots')
 const COMMAND_DIR = join(COMPUTER_DIR, 'commands')
+const OBSERVER_DIR = join(homedir(), '.dsh', 'session-sync', 'observer')
+const OBSERVER_PID = join(OBSERVER_DIR, 'observer.pid')
+const OBSERVER_HIDE = join(OBSERVER_DIR, 'hide.request')
 
 function overlayScript(root) {
   return join(root, 'computer-overlay.ps1')
@@ -406,5 +410,18 @@ export async function computerScreenshot(root, args = {}) {
   if (Number.isFinite(Number(args.y))) scriptArgs.push('-Y', String(Math.floor(Number(args.y))))
   if (Number.isFinite(Number(args.width)) && Number(args.width) > 0) scriptArgs.push('-Width', String(Math.floor(Number(args.width))))
   if (Number.isFinite(Number(args.height)) && Number(args.height) > 0) scriptArgs.push('-Height', String(Math.floor(Number(args.height))))
-  return runPowerShell(shotScript(root), scriptArgs, 30000)
+  const hideOverlay = existsSync(OBSERVER_PID)
+  if (hideOverlay) {
+    await mkdir(OBSERVER_DIR, { recursive: true })
+    await writeFile(OBSERVER_HIDE, '1', 'utf8')
+    await new Promise(resolve => setTimeout(resolve, 220))
+  }
+  try {
+    return await runPowerShell(shotScript(root), scriptArgs, 30000)
+  } finally {
+    if (hideOverlay) {
+      await rm(OBSERVER_HIDE, { force: true })
+      await new Promise(resolve => setTimeout(resolve, 160))
+    }
+  }
 }

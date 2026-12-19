@@ -19,6 +19,18 @@
   - Go 1.22+; `CGO_ENABLED=0 go build -o bin/mail.exe .`
   - The rest of the plugin works without `bin/mail.exe`; `mail_*` tools report a missing-binary error.
 
+## OpenCV / opencv-python-headless
+
+- Source: https://github.com/opencv/opencv and https://github.com/opencv/opencv-python
+- License: Apache License 2.0 for OpenCV; the Python package metadata is MIT/Apache-2.0.
+- Release asset: `opencv_python_headless-5.1.0.95-cp37-abi3-win_amd64.whl` (installer for the DSH Python runtime; not part of the plugin archive).
+
+## Tesseract OCR
+
+- Source: https://github.com/tesseract-ocr/tesseract and https://github.com/UB-Mannheim/tesseract
+- License: Apache License 2.0 (Tesseract) and Leptonica BSD-2-Clause.
+- Release asset: `tesseract-ocr-w64-setup-5.4.0.20240606.exe` (installer; not part of the plugin archive).
+
 ## Former animation dependency
 
 `ba-click-fx` was evaluated during development and has been removed. No `ba-click-fx` code or assets are part of this release.

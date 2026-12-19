@@ -25,11 +25,29 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 ### 应用操作逻辑
 
 - 每个应用一个文件：`app-operations/<应用>.md`，同一应用的不同操作分节记录；
-- 只记录怎么操作（步骤、选择器、坑），不记录账号、密码、Token、聊天内容或隐私数据；
-- 有外部副作用的操作（发送、付款、删除、退群）在目标或意图不明确时先询问；
-- 成功且用户确认后才更新操作文件；
-- host 会通过 `better-dsh.app-operations` 提示词段告知 AI 这些文件的位置和使用规则；
-- 构建发行包时会把现有的 `app-operations/` 一并打入。
+- AI 自动记录有效片段；常规不确认；只有不确定是否该记录时才询问；
+- `app_operation_record` 自动去重、去无效动作、合并鼠标移动、移除截图/识图步骤，并保留 `app-operations/.history/<app>/` 版本；
+- 高风险动作的记录也自动进行（这只影响是否记录，不代表可以绕过执行安全规则）；
+- 只记录怎么操作（步骤、前置条件、总结、坑），不记录账号、密码、Token、聊天内容、隐私数据或原始截图；
+- host 通过 `better-dsh.app-operations` 提示词段告知规则；发行包会带上 `app-operations/`。
+
+### 游戏感知与定位
+
+- `game_observe`：截图后本地算 dHash、模板匹配、OCR，不把图片发给模型；同 hash/同一区域复用上次分析；只有 `include_image` 或不确定时才把图交给 VLM；
+- `screen_localize`：对已有截图做模板/OCR/哈希定位；
+- 支持 Windows OCR 与 Tesseract（缺哪个会在 `errors` 里说明）；OpenCV 用于模板匹配；
+- 当前依赖状态：Windows OCR、Tesseract 5.4、OpenCV 5.1 均已安装可用；模板匹配已实测（同图裁剪模板 score 1.0）。
+
+### 观察框
+
+- `observer_box_add` 在桌面/游戏上画置顶、点击穿透的观察框；左上角显示 AI 设置的按钮名；
+- 多框、TTL、模板重定位；`window` 锚点支持 `space:"window"` 或 `"client"`，用 hwnd 优先、process/title 回退；窗口移动时只用 Win32 几何跟随，不需要截图/识图；
+- `observer_observe{mode:"position"}` 不截图，只返回窗口锚点的最新绝对坐标；`resize:"vision"` 仅在窗口大小变化时用模板识图重定位，`ratio` 按比例缩放，`fixed` 固定像素；模板缺失时标记 `stale`；
+- 窗口最小化/消失时隐藏框；`auto_relocate: false` 保持按钮外观变化时不重新定位（如播放/暂停、切换视频）；
+- `observer_observe` 的 change/state/crop 只读框内；截图时会临时隐藏观察框，避免框和标签污染画面；
+- 卡牌游戏：每个手牌/场上槽位一个窗口锚点框；识别顺序为“点数/花色/费用/牌框 → 卡图模板 → 名字 OCR → 槽位/牌库上下文”。卡牌无名字或卡图被遮挡时，用 `mask`/`maskPath` 做局部模板匹配（白=使用、黑=忽略），再结合露出的角标/花色/费用；候选仍不唯一就问用户，不凭槽位猜牌；模板按游戏存到 `app-operations/templates/<game>/`。
+- 框对用户可见，LLM 可以只取框内状态/裁剪，减少整屏识图。
+- 游戏操作文件同样落在 `app-operations/<game>.md`；适合回合/慢节奏，实时动作优先宏/计时/模板。
 
 ### 实验性全自助 preset
 

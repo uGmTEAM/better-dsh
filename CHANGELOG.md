@@ -1,19 +1,23 @@
 # Changelog
 
-## 1.0.1 work copy — attachment repair
+## 1.1.0 — 2026-12-19
 
 ### Added
 
 - Global left-click effect at the pointer: small full-circle rings, four-point stars and a warm flash with lower opacity; the session-switch sweep band was removed. Reduced-motion is respected.
 - Experimental self-service preset bundle (`@local/dsh-self-service-preset`): full access + approval never, effectively unbounded goals, `self_service_wait` token-free idle wait, and a stop file. It never auto-starts on first launch, interruption, resume or fork; a new human requirement is required, and a stop-file hit disarms the goal.
-- `computer_steps`: run an ordered multi-step mouse/keyboard/UIA/wait/screenshot sequence in one call, with optional keep-open and stop-on-error behavior and per-step results.
+- App operation recipes now auto-record effective segments through `app_operation_record` (question only when unsure whether to record), prune screenshots/failed/no-op/duplicate actions, and keep version history. High-risk segments are recorded automatically too; only recording is automatic.
+- Game perception tools `game_observe` and `screen_localize`: dHash state cache, OpenCV template localization, Windows OCR/Tesseract hooks; VLM image reads only when uncertain.
+- Desktop observer boxes (`observer_box_add/remove/list/clear`, `observer_observe`): click-through topmost overlay, AI-set name at top-left, multi-box, TTL, optional template relocalization, fixed mode (`auto_relocate:false`), crop/state observation; screenshots hide the overlay.
+- Window-relative observer anchors: `observer_box_add` accepts a `window` anchor (hwnd or process/title fallback, DWM-frame or client-area space); window moves follow Win32 geometry with no screenshot, `observer_observe{mode:"position"}` reports coordinates without an image, and resize uses template vision (`resize:"vision"`) or optional ratio/fixed behavior. Minimized windows hide their boxes. Full observer toolchain is injected into the session prompt.
+- Card-game guidance and masked templates: templates accept `maskPath` (white = visible, black = ignored) for partially occluded cards; observer boxes carry masks for relocalization. The prompt defines a card fallback chain (rank/suit/cost/frame -> art template -> name OCR -> slot/deck context) and requires candidates/asking instead of guessing when a card has no name or is covered.
 - Turn undo: a pre-turn workspace snapshot and a "撤回本轮" button beside the latest user message copy action. It restores files, then opens a fork before that message; the original session is kept. Only the latest turn is retained.
 - Whole-shell warm yellow identity-gate palette via `theme.overrideTokens`, with light and dark variants.
 - Export now carries referenced image attachments under `attachments/` plus an `attachments` manifest in `session.json`.
 - Import restores attachment objects into the local store and rewrites image references to the new refs.
 - Legacy/old archives without attachment bytes: import probes the local store and replaces dangling images with `[image unavailable: ...]` text, preventing `DeepSeek Messages transport failed`.
 - `better_health` now audits image references and reports missing attachments.
-- App operation recipes: `app-operations/<App>.md` records short verified steps; the host prompt points agents at them, and package files include the directory. Sending/paying/deleting asks first when target or intent is unclear; recipes update only after success and confirmation.
+- `computer_steps`: run an ordered multi-step mouse/keyboard/UIA/wait/screenshot sequence in one call, with optional keep-open and stop-on-error behavior and per-step results.
 - Exclusive mouse hook while `computer_start` is active: physical mouse movement/clicks/wheel are swallowed, injected DSH events pass, Ctrl+E still stops; `computer_stop` releases the hook. The prompt now requires releasing control before asking the user and prefers UIA/keyboard/batched actions.
 
 ## 1.0.1 — 2026-12-12

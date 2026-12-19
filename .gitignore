@@ -5,5 +5,8 @@ bin/mail.exe
 *.tmp
 *.token
 *.dpapi
+app-operations/.history/
+*.whl
+*.msi
 .env
 .env.*
