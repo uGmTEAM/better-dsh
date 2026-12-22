@@ -249,7 +249,7 @@ async function findRelease(token, owner, repo, tag) {
   }
 }
 
-async function uploadRelease({ root, token, owner, repo, branch, releaseZip, releaseTag, message }) {
+async function uploadRelease({ root, token, owner, repo, branch, releaseZip, releaseTag, message, targetCommit }) {
   const pkg = await readPackage(root)
   const zipPath = typeof releaseZip === 'string' && releaseZip.trim().length > 0
     ? releaseZip.trim()
@@ -282,6 +282,18 @@ async function uploadRelease({ root, token, owner, repo, branch, releaseZip, rel
     )
   }
   if (!release || typeof release.id !== 'number') throw new GitHubError('GitHub release creation failed', 502)
+  if (typeof targetCommit === 'string' && targetCommit.length > 0) {
+    try {
+      await requestJson(
+        'PATCH',
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/refs/tags/${encodeURIComponent(tag)}`,
+        token,
+        { sha: targetCommit, force: true },
+      )
+    } catch (error) {
+      if (!(error instanceof GitHubError && error.status === 404)) throw error
+    }
+  }
   const name = basename(zipPath)
   for (const asset of Array.isArray(release.assets) ? release.assets : []) {
     if (asset.name === name && typeof asset.id === 'number') {
@@ -369,6 +381,7 @@ export async function uploadPluginToGitHub({
       releaseZip,
       releaseTag,
       message,
+      targetCommit: source?.commit,
     })
   }
   return {
