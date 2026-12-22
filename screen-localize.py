@@ -122,20 +122,36 @@ for template in data.get("templates") or []:
     if template_image is None or template_image.shape[0] > gray.shape[0] or template_image.shape[1] > gray.shape[1]:
         result["errors"].append("template unreadable or larger than ROI: " + str(template.get("name") or path))
         continue
-    mask_path = template.get("maskPath") or template.get("mask")
-    mask = None
-    if mask_path:
-        if not os.path.exists(mask_path):
-            result["errors"].append("mask missing: " + str(mask_path))
-            continue
-        mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
-        if mask is None or mask.shape != template_image.shape:
-            result["errors"].append("mask unreadable or wrong size: " + str(mask_path))
-            continue
-    method = cv2.TM_CCORR_NORMED if mask is not None else cv2.TM_CCOEFF_NORMED
-    match = cv2.matchTemplate(gray, template_image, method, mask=mask) if mask is not None else cv2.matchTemplate(gray, template_image, method)
-    _, score, _, location = cv2.minMaxLoc(match)
+    mask_paths = []
+    if isinstance(template.get("maskPaths"), list):
+        mask_paths = [value for value in template.get("maskPaths") if isinstance(value, str) and value]
+    elif template.get("maskPath") or template.get("mask"):
+        mask_paths = [template.get("maskPath") or template.get("mask")]
+    if not mask_paths:
+        mask_paths = [None]
+
     threshold = float(template.get("threshold", 0.8))
+    best = None
+    for mask_path in mask_paths:
+        mask = None
+        if mask_path:
+            if not os.path.exists(mask_path):
+                result["errors"].append("mask missing: " + str(mask_path))
+                continue
+            mask = cv2.imread(mask_path, cv2.IMREAD_GRAYSCALE)
+            if mask is None or mask.shape != template_image.shape:
+                result["errors"].append("mask unreadable or wrong size: " + str(mask_path))
+                continue
+        method = cv2.TM_CCORR_NORMED if mask is not None else cv2.TM_CCOEFF_NORMED
+        match = cv2.matchTemplate(gray, template_image, method, mask=mask) if mask is not None else cv2.matchTemplate(gray, template_image, method)
+        _, score, _, location = cv2.minMaxLoc(match)
+        if best is None or score > best["score"]:
+            best = {"score": float(score), "location": location, "mask_path": mask_path}
+    if best is None:
+        continue
+    score = best["score"]
+    location = best["location"]
+    mask_path = best["mask_path"]
     item = {
         "name": str(template.get("name") or os.path.basename(path)),
         "score": round(float(score), 4),

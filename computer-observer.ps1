@@ -26,6 +26,7 @@ public static class BetterDshObserverHost {
     [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
     [DllImport("user32.dll")] public static extern bool SetWindowDisplayAffinity(IntPtr hWnd, uint dwAffinity);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -36,6 +37,7 @@ public static class BetterDshObserverHost {
 }
 "@
 [BetterDshObserverHost]::SetProcessDPIAware() | Out-Null
+$script:dpiScale = 1.0
 
 Set-Content -LiteralPath $pidFile -Value $PID -Encoding ASCII
 Add-Content -LiteralPath $logFile -Value ('prepared ' + (Get-Date -Format o)) -Encoding UTF8
@@ -69,6 +71,9 @@ try {
             $style = [BetterDshObserverHost]::GetWindowLong($hwnd, -20)
             [BetterDshObserverHost]::SetWindowLong($hwnd, -20, ($style -bor 0x20 -bor 0x08000000)) | Out-Null
             $excluded = [BetterDshObserverHost]::SetWindowDisplayAffinity($hwnd, 0x11)
+            $dpi = [BetterDshObserverHost]::GetDpiForWindow($hwnd)
+            if ($dpi -gt 0) { $script:dpiScale = [double]$dpi / 96.0 }
+            Add-Content -LiteralPath $logFile -Value ((Get-Date -Format o) + ' dpi=' + $dpi + ' scale=' + $script:dpiScale)
             Add-Content -LiteralPath $logFile -Value ((Get-Date -Format o) + ' click-through; excludeFromCapture=' + $excluded)
         } catch {
             Add-Content -LiteralPath $logFile -Value ((Get-Date -Format o) + ' init ' + $_.Exception.Message)
@@ -122,6 +127,13 @@ try {
                     }
                 }
                 if ($w -le 0 -or $h -le 0) { continue }
+                # WPF canvas units are DIPs, while window-relative and box
+                # coordinates are physical pixels. Convert so boxes stay on the
+                # window at 125/150/200% display scaling.
+                $x = $x / [double]$script:dpiScale
+                $y = $y / [double]$script:dpiScale
+                $w = $w / [double]$script:dpiScale
+                $h = $h / [double]$script:dpiScale
 
                 $border = New-Object System.Windows.Controls.Border
                 $border.Width = $w

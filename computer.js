@@ -10,6 +10,9 @@ import { existsSync } from 'node:fs'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { stopRecording } from './operation-recorder.js'
+
+export const COMPUTER_INTERRUPT_MESSAGE = '操作已被人为打断：用户按了 Ctrl+E，桌面控制已停止。不要继续原操作；先向用户报告，只有用户明确要求继续时才重新调用 computer_start。'
 
 const COMPUTER_DIR = join(homedir(), '.dsh', 'session-sync', 'computer')
 const PID_FILE = join(COMPUTER_DIR, 'overlay.pid')
@@ -68,13 +71,16 @@ function alive(pid) {
   }
 }
 
-async function stopped() {
+async function stoppedReason() {
   try {
-    await readFile(STOPPED_FILE, 'utf8')
-    return true
+    return (await readFile(STOPPED_FILE, 'utf8')).trim() || 'unknown'
   } catch {
-    return false
+    return null
   }
+}
+
+async function stopped() {
+  return (await stoppedReason()) !== null
 }
 
 /** Run one PowerShell helper and parse its JSON output. */
@@ -147,8 +153,13 @@ async function restoreCursor(root) {
 
 /** Start the overlay daemon if it is not already alive. */
 export async function ensureOverlay(root) {
-  if (await stopped()) {
-    throw new Error('computer 已被 Ctrl+E 停止。先调用 computer_start 重新启用。')
+  const reason = await stoppedReason()
+  if (reason !== null) {
+    if (reason === 'ctrl+e') {
+      await stopRecording().catch(() => {})
+      throw new Error(COMPUTER_INTERRUPT_MESSAGE)
+    }
+    throw new Error(`computer 已停止（原因：${reason}）。先调用 computer_start 重新启用。`)
   }
   const pid = await readPid()
   if (alive(pid)) return { running: true, pid }
@@ -223,7 +234,7 @@ export async function startComputer(root) {
 /** Report overlay/cursor state. */
 export async function computerStatus(root) {
   const pid = await readPid()
-  const stoppedFlag = await stopped()
+  const stoppedFlag = await stoppedReason()
   let cursor = null
   try {
     await ensureDirs()
@@ -238,7 +249,13 @@ export async function computerStatus(root) {
   } catch {
     cursor = null
   }
-  return { overlayRunning: alive(pid), pid: alive(pid) ? pid : null, stopped: stoppedFlag, cursor }
+  return {
+    overlayRunning: alive(pid),
+    pid: alive(pid) ? pid : null,
+    stopped: stoppedFlag !== null,
+    ...(stoppedFlag === null ? {} : { stoppedReason: stoppedFlag }),
+    cursor,
+  }
 }
 
 /** Send one input command through the input helper. */

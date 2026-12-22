@@ -76,7 +76,9 @@ function sectionFor(input, operation, steps) {
   return lines.join('\n')
 }
 
-/** Record an operation in app-operations/<app>.md with pruning and history. */
+/** Record an operation in app-operations/<app>/how-to.md with pruning and history.
+ * Explanatory material lives in the sibling notes.md and is never overwritten.
+ */
 export async function recordAppOperation(root, input) {
   if (!isObject(input)) throw new Error('input must be an object')
   const app = safeId(input.app)
@@ -93,8 +95,10 @@ export async function recordAppOperation(root, input) {
     title: title.replace(/[\r\n]+/g, ' ').slice(0, 120),
   }
   const directory = join(root, 'app-operations')
-  const file = join(directory, `${app}.md`)
-  const historyDirectory = join(directory, '.history', app)
+  const appDirectory = join(directory, app)
+  const file = join(appDirectory, 'how-to.md')
+  const historyDirectory = join(appDirectory, '.history')
+  await mkdir(appDirectory, { recursive: true })
   await mkdir(historyDirectory, { recursive: true })
 
   let existing = ''
@@ -103,7 +107,7 @@ export async function recordAppOperation(root, input) {
     existing = await readFile(file, 'utf8')
     existed = true
   } catch {
-    existing = `# ${app}\n`
+    existing = `# ${app} 操作方法\n`
   }
   if (existed && existing.trim().length > 0) {
     const stamp = new Date().toISOString().replace(/[:.]/g, '-')

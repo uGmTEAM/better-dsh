@@ -24,9 +24,9 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 
 ### 应用操作逻辑
 
-- 每个应用一个文件：`app-operations/<应用>.md`，同一应用的不同操作分节记录；
+- 每个应用一个文件夹：`app-operations/<应用>/`；`how-to.md` 保存操作步骤/短路径，`notes.md` 保存规则、说明和注意事项；
 - AI 自动记录有效片段；常规不确认；只有不确定是否该记录时才询问；
-- `app_operation_record` 自动去重、去无效动作、合并鼠标移动、移除截图/识图步骤，并保留 `app-operations/.history/<app>/` 版本；
+- `app_operation_record` 只写入 `<应用>/how-to.md`，自动去重、去无效动作、合并鼠标移动、移除截图/识图步骤，并保留 `app-operations/<应用>/.history/` 版本；不会覆盖 `notes.md`；
 - 高风险动作的记录也自动进行（这只影响是否记录，不代表可以绕过执行安全规则）；
 - 只记录怎么操作（步骤、前置条件、总结、坑），不记录账号、密码、Token、聊天内容、隐私数据或原始截图；
 - host 通过 `better-dsh.app-operations` 提示词段告知规则；发行包会带上 `app-operations/`。
@@ -45,9 +45,22 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - `observer_observe{mode:"position"}` 不截图，只返回窗口锚点的最新绝对坐标；`resize:"vision"` 仅在窗口大小变化时用模板识图重定位，`ratio` 按比例缩放，`fixed` 固定像素；模板缺失时标记 `stale`；
 - 窗口最小化/消失时隐藏框；`auto_relocate: false` 保持按钮外观变化时不重新定位（如播放/暂停、切换视频）；
 - `observer_observe` 的 change/state/crop 只读框内；截图时会临时隐藏观察框，避免框和标签污染画面；
-- 卡牌游戏：每个手牌/场上槽位一个窗口锚点框；识别顺序为“点数/花色/费用/牌框 → 卡图模板 → 名字 OCR → 槽位/牌库上下文”。卡牌无名字或卡图被遮挡时，用 `mask`/`maskPath` 做局部模板匹配（白=使用、黑=忽略），再结合露出的角标/花色/费用；候选仍不唯一就问用户，不凭槽位猜牌；模板按游戏存到 `app-operations/templates/<game>/`。
+- 卡牌游戏：每个手牌/场上槽位一个窗口锚点框；识别顺序为“点数/花色/费用/牌框 → 卡图模板 → 名字 OCR → 槽位/牌库上下文”。卡牌无名字或卡图被遮挡时，用 `mask`/`maskPath` 做局部模板匹配（白=使用、黑=忽略），再结合露出的角标/花色/费用；候选仍不唯一就问用户，不凭槽位猜牌；模板按游戏存到 `app-operations/<game>/templates/`。
 - 框对用户可见，LLM 可以只取框内状态/裁剪，减少整屏识图。
-- 游戏操作文件同样落在 `app-operations/<game>.md`；适合回合/慢节奏，实时动作优先宏/计时/模板。
+
+### 操作录制 / 打断提示 / 提问聚焦
+
+- `computer_start` 会自动开始操作录制；鼠标、键盘、UIA、等待动作会进入录制。`computer_recording_start/stop/status/clear` 可管理片段；`app_operation_record{use_recording:true}` 直接保存当前录制，`clear_recording:true` 写入后清空；
+- 用户按 Ctrl+E 后，下一次 computer 工具会返回“操作已被人为打断”，AI 应报告并停止，不会自动重新启用；
+- 设置 `focusUiOnQuestion`（默认开启）：AI 提问时把 DeepSeek Harness 窗口切到前台，避免游戏遮住提问；
+- 录制只应保存操作步骤，不应包含密码、token、私聊内容等隐私数据。
+
+### 屏幕文字监测
+
+- `screen_text_watch{phrases, timeout_ms, interval_ms}`：本地 OCR 轮询屏幕/区域，出现指定字样立刻返回 `found:true` 和匹配文本；不会把图片发给模型；
+- `self_service_wait{watch_text:[...]}`：长等待时同步监测，命中后提前返回 `interrupted:true`、`reason:"screen-text"` 和匹配词组；
+- 适合等待“胜利/失败/确认/继续”等游戏状态；OCR 使用 Windows OCR（可切 Tesseract/auto）。
+- 游戏操作文件同样落在 `app-operations/<game>/how-to.md`，规则/说明落在同目录 `notes.md`；适合回合/慢节奏，实时动作优先宏/计时/模板。
 
 ### 实验性全自助 preset
 
@@ -94,7 +107,9 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
   示例：`{"steps":[{"action":"move","x":800,"y":600},{"action":"click"},{"action":"type","text":"hi"},{"action":"key","key":"enter"}],"keep_open":false}`；
 - 读图节流：确认一次后按 UIA/窗口几何继续，只有窗口移动、焦点中断、目标变化或动作失败时再读图。
 
-设置页“计算机控制工具”可单独关闭：关闭后不注册 `computer_*` 工具，并释放 `computerUse` 提供者槽位。
+设置页“计算机控制工具”可单独关闭：关闭后不注册相关工具，并释放 `computerUse` 提供者槽位。
+
+当前版本与新 DSH 的原生 CUA 可以并存：默认设置 `coexistWithNativeCua=true`，另一个提供者占用 `computerUse` 时，Better DSH 不注册 `computer_*`，但仍保留 `game_observe`、`screen_localize`、`screen_text_watch`、`observer_box_*` 等不识图的工具；关闭该选项后，这些工具也会一并禁用。原生 CUA 负责输入，Better DSH 只负责本地识图/观察。
 
 ## 缺失能力提示（给 AI）
 
@@ -102,9 +117,10 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 
 - `better-dsh.mail-missing`：`bin/mail.exe` 不存在时注入；告诉 AI 不要声称能收发邮件，并给出 Go 构建步骤；
 - `better-dsh.computer-disabled`：设置里关闭 `computerEnabled` 时注入；告诉 AI 不要尝试桌面控制，并提示去设置开启；
-- `better-dsh.computer-conflict`：已有其他 `computerUse` provider 时注入；告诉 AI 不要混用两套控制工具，先关闭另一套。
+- `better-dsh.computer-conflict`：已有其他 `computerUse` provider 且 `coexistWithNativeCua=false` 时注入；告诉 AI 不要混用两套控制工具，先关闭另一套。
+- `better-dsh.computer-coexist`：另一个 provider 占用 `computerUse` 且 `coexistWithNativeCua=true` 时注入；告诉 AI 用原生 CUA 输入，Better DSH 只保留识图/观察工具。
 
-这些提示不是用户在设置里填写的，而是由 `index.js` 里的 `MAIL_MISSING_PROMPT` / `COMPUTER_DISABLED_PROMPT` / `COMPUTER_CONFLICT_PROMPT` 常量控制。要补充内容，编辑对应常量并重新安装插件即可；不要用普通聊天消息去“教会”AI 这些能力边界。
+这些提示不是用户在设置里填写的，而是由 `index.js` 里的 `MAIL_MISSING_PROMPT` / `COMPUTER_DISABLED_PROMPT` / `COMPUTER_CONFLICT_PROMPT` / `COMPUTER_COEXIST_PROMPT` 常量控制。要补充内容，编辑对应常量并重新安装插件即可；不要用普通聊天消息去“教会”AI 这些能力边界。
 
 ## 安装
 
@@ -132,7 +148,29 @@ dsh plugin install /path/to/session-sync
 | `deletionEnabled` | false | 允许删除受管会话 |
 | `showManagedBadge` | true | 侧边栏显示已同步徽标 |
 | `showRestartButton` | true | 侧边栏显示重启按钮 |
+| `uiStyleEnabled` | true | 应用 Better DSH 的暖黄色 Identity Gate 界面配色 |
+| `startupSplashEnabled` | true | 每个浏览器会话首次加载时播放启动动画 |
+| `githubRepository` | 空 | GitHub 上传仓库，`owner/repo` 或 github.com URL |
+| `githubBranch` | main | GitHub 上传分支 |
+| `githubContent` | source | 上传内容：`source`、`source+release` 或 `release` |
+| `githubTrigger` | ask | 上传触发：`ask`、`auto` 或 `manual` |
+| `githubToken` | 空 | 细粒度 GitHub PAT；只存本地，不在设置快照中回显 |
+| `githubReleaseZip` | 空 | Release 压缩包绝对路径；选择 release 内容时必填 |
+| `githubReleaseTag` | 空 | Release 标签；空则使用 `v<package version>` |
 | `computerEnabled` | true | 注册计算机控制工具并占用 `computerUse` 槽位 |
+| `coexistWithNativeCua` | true | 其他 provider 占用 `computerUse` 时，保留 Better DSH 的识图/观察工具，仅禁用 `computer_*` |
+
+## GitHub 上传
+
+设置页可以填写仓库、分支、上传内容、触发方式和 GitHub PAT；也可以由 AI 直接调用 `github_upload`，用参数覆盖仓库/分支/内容。上传核心使用 GitHub REST API，不依赖本机安装 git：
+
+- `content=source`（默认）：把 `package.json` 的 `files` 白名单中的插件源码同步到分支；
+- `content=source+release`：同步源码并创建/更新 Release，上传 `githubReleaseZip`；
+- `content=release`：只上传 Release 压缩包；
+- `trigger=ask`（默认）：AI 在插件改动验证后调用上传工具，但工具会先返回 `confirmationRequired`，确认后才用 `confirm=true` 真正上传；
+- `trigger=auto`：验证后直接上传；`trigger=manual`：只在用户明确要求时上传。
+
+`github_upload` 的 `repository`、`branch`、`content`、`releaseZip`、`releaseTag` 都可选填并覆盖设置。源码上传会更新/新增文件，并清理 `app-operations/` 下本地已不存在的旧文件；`app-operations/KARDS/templates/` 属于本地资源，不上传到公开仓库。PAT 只从设置或 `GITHUB_TOKEN` 环境变量读取，不会出现在工具结果里。
 
 ## 安全
 

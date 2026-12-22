@@ -16,14 +16,15 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import z from '@deepseek-ai/schemastery'
-import { Session, SESSION_FORMAT_VERSION, SessionId, SessionLogOffset } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, SessionId, checkSessionLog } from '@deepseek-ai/dsh-session'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import { defineTool } from '@deepseek-ai/dsh-tools'
 import { createZip, readZip } from './zip.js'
@@ -35,7 +36,9 @@ import {
 } from './attachments-archive.js'
 import { createUndoManager, UndoError } from './undo.js'
 import { recordAppOperation } from './app-operations.js'
+import { uploadPluginToGitHub } from './github.js'
 import { localizeScreen, observeScreen } from './screen-analysis.js'
+import { checkScreenText, watchScreenText } from './screen-monitor.js'
 import {
   addObserverBox, clearObserverBoxes, listObserverBoxes, observeObserverBoxes, removeObserverBox,
 } from './observer-boxes.js'
@@ -76,6 +79,7 @@ import {
   updateMailConfig,
 } from './mail.js'
 import {
+  COMPUTER_INTERRUPT_MESSAGE,
   computerKeyboard,
   computerMouse,
   computerScreenshot,
@@ -83,10 +87,37 @@ import {
   startComputer,
   stopComputer,
 } from './computer.js'
+import {
+  clearRecording,
+  ensureRecording,
+  getRecordingActions,
+  recordAction,
+  recordingStatus,
+  startRecording,
+  stopRecording,
+} from './operation-recorder.js'
 
 /** Directory holding this host half; splash.css and splash.js live beside it. */
 const PLUGIN_ROOT = dirname(fileURLToPath(import.meta.url))
 const SELF_SERVICE_STOP_FILE = join(homedir(), '.dsh', 'session-sync', 'self-service.stop')
+const execFileAsync = promisify(execFile)
+
+async function focusDshUi() {
+  const script = join(PLUGIN_ROOT, 'focus-dsh-ui.ps1')
+  await execFileAsync('powershell.exe', [
+    '-NoProfile', '-STA', '-ExecutionPolicy', 'Bypass',
+    '-File', script, '-ProcessName', 'DeepSeek Harness',
+  ], { timeout: 8000, windowsHide: true, maxBuffer: 1024 * 1024 })
+}
+
+const RECORDING_SKIP = new Set(['windows', 'ui_tree', 'ui_verify', 'screenshot'])
+
+async function recordStep(step) {
+  if (step === null || typeof step !== 'object') return
+  const action = typeof step.action === 'string' ? step.action : ''
+  if (action.length === 0 || RECORDING_SKIP.has(action)) return
+  await recordAction({ ...step, action })
+}
 
 /** Diagnostics for the startup-screen injection, exposed through better_splash_status. */
 const splashDiagnostics = {
@@ -129,12 +160,17 @@ const COMPUTER_PROMPT = `## Computer control
 The Better DSH plugin exposes desktop computer-use tools. Use them only when the user explicitly asks you to operate the desktop or a window.
 - Call computer_start first (it temporarily replaces the Windows pointer with the Millennium Edition millennium_base.cur while the computer session is active; computer_stop and Ctrl+E restore your normal pointer). Ctrl+E is the user's emergency stop: when it is pressed, tools refuse until you call computer_start again.
 - computer_screenshot returns a PNG path (primary screen by default; use all=true for the whole virtual desktop or x/y/width/height for a region). Read images sparingly: one confirmation per target is enough. After that act from UIA/window geometry and your own confidence; read an image again only after the window moved, focus was interrupted, the target changed, or an action failed. Prefer proceeding over repeated visual checks.
-- computer_mouse: move (smooth slow-fast-slow), click/double_click/right_click, drag, scroll. Also has image-free window actions: windows (list hwnd/title/process/DWM rect/showCmd/DPI), drag_window (standard title bar, keeps new position), ui_tree, ui_verify, ui_click, ui_set_value (UI Automation for native apps). Use windows/drag_window instead of screenshots whenever the target is a window. For native controls use ui_tree to find a candidate, ui_verify once to confirm it with a small crop, then ui_click/ui_set_value; ui_verify returns rectValid=false with a window crop when the UIA rectangle is unusable. DSH/Electron web content is not exposed by UIA, so those still need screenshots or client-side tools.
+- computer_mouse: move (smooth slow-fast-slow), click/double_click/right_click, drag, scroll. The input helper automatically waits ~500 ms after moving to the target before clicking/dragging/scrolling and after the action; do not add separate wait steps just for input registration. Also has image-free window actions: windows (list hwnd/title/process/DWM rect/showCmd/DPI), drag_window (standard title bar, keeps new position), ui_tree, ui_verify, ui_click, ui_set_value (UI Automation for native apps). Use windows/drag_window instead of screenshots whenever the target is a window. For native controls use ui_tree to find a candidate, ui_verify once to confirm it with a small crop, then ui_click/ui_set_value; ui_verify returns rectValid=false with a window crop when the UIA rectangle is unusable. DSH/Electron web content is not exposed by UIA, so those still need screenshots or client-side tools.
 - computer_keyboard: type text (via clipboard paste), press one key, or send a hotkey such as ctrl+s.
 - While computer control is active, a low-level mouse hook blocks physical mouse movement/clicks/wheel; injected computer_mouse events still pass. Ctrl+E remains the emergency keyboard stop. Call computer_stop when done or before asking.
+- computer_start automatically starts a new action recording; mouse/keyboard/UIA/wait actions are appended. Use computer_recording_start/stop/status/clear to manage segments, and app_operation_record{use_recording:true} to save the current recording as an application recipe. Do not record passwords/secrets or private chat content.
+- If a computer tool returns “操作已被人为打断” (Ctrl+E), the user stopped the operation manually: report that clearly and stop. Do not automatically call computer_start or retry; resume only if the user explicitly asks.
 - Prefer UIA (ui_click, ui_set_value) and keyboard shortcuts over physical mouse movement; batch a target's steps after one confirmation, avoid repeated screenshots, and keep one foreground window throughout.
 - For multi-step work, call computer_steps once with ordered steps (mouse, keyboard, UIA, wait, screenshot); it starts desktop control when needed and releases it at the end unless keep_open is true, and returns per-step results.
+- For an end-turn button that often misses, click it once, wait 100 ms, then click it once again; the input helper already includes the 500 ms settle time. Do not waste time verifying a click that is handled this way.
 - For games, use game_observe/screen_localize first: dHash + templates + OCR; only call read_image or include_image when the state is unknown/uncertain. Prefer DOM/UIA for browser/native UI, and do not take an image for every action.
+- To wait for on-screen text (for example victory/defeat/confirm), use screen_text_watch with phrases: it polls OCR locally and returns to the model as soon as a phrase appears; no image is sent. In the self-service preset, self_service_wait also accepts watch_text/watch_interval_ms/watch_region and returns early with interrupted=true, matched phrases.
+- If an app/web operation is blocked or rejected (403, rate limit, origin check, automation/login block, or a broken API/UI route), do not loop on the blocked call: try operating the browser directly through its visible UI (address bar, tabs, click/type) as a fallback. If browser operation is also blocked, stop and report; never bypass CAPTCHA, permissions, login, or DRM, and never impersonate the user.
 - After confirming a button position, add an observer box with an AI-chosen name at its top-left via observer_box_add, and observe it with observer_observe (change/state/crop) instead of re-reading the whole screen. Boxes are click-through, user-visible, multi-box, TTL-bound, and can relocalize via a template; set auto_relocate=false when the button appearance changes but its function stays the same. Use include_image only when the crop is needed.
 - Be conservative: do not delete, purchase, send messages, or change settings unless the user explicitly asked for that exact action. Never enter passwords/secrets unless the user provided them for this task. If the user presses Ctrl+E, stop and report it.
 - Before asking the user anything (including ask_user_question) or handing control back, call computer_stop to release the pointer and any exclusive-input lock; never leave the mouse captured while waiting for an answer.`
@@ -149,20 +185,38 @@ This is the complete toolchain for observing buttons/targets without repeatedly 
 - Resize policy: resize:"vision" (default) uses the box template to re-localize only when the window size changes; without a template the box is marked stale and must be recalibrated. resize:"ratio" scales relative coordinates; resize:"fixed" keeps pixels. Ordinary moves never invoke vision. For a button whose appearance changes but function stays the same (play/pause, next-video), set auto_relocate:false so the box stays fixed and does not relocalize on appearance changes.
 - Observe: observer_observe{mode:"change"} returns a hash/change flag for each box; mode:"state" adds OCR; mode:"crop" or include_image:true saves only box crops; mode:"position" does no screenshot. Never include the whole screen when a box is enough.
 - Lifecycle: multiple boxes, TTL (default 300 seconds), observer_box_list, observer_box_remove, observer_box_clear. Boxes are click-through and visible to both LLM and user. Minimized/missing windows hide their boxes. Screenshots temporarily hide the overlay so boxes/labels never pollute recognition.
-- Full loop for a button: windows/localize -> observer_box_add -> observer_observe{mode:"position"} (optionally change/state/crop) -> perform the action -> observer_observe -> app_operation_record. Record only the operation recipe/verification; never record tokens, chat content or private data. Start with computer_start for input, and computer_stop before asking the user.
+- Full loop for a button: windows/localize -> observer_box_add -> observer_observe{mode:"position"} (optionally change/state/crop) -> perform the action -> observer_observe -> app_operation_record{use_recording:true}. Record only the operation recipe/verification; never record tokens, chat content or private data. Start with computer_start for input, and computer_stop before asking the user.
 - If no box is needed, game_observe/screen_localize are still the lower-level tools. For a pure window-geometry target, skip images entirely after calibration.
-- Card games: use one window-anchored observer box per hand/board slot so table movement needs no image. Recognize a card by rank/suit/cost/frame first, then a per-card art template, then name OCR only if the name is actually visible, then slot/order/deck context. Store reusable per-game templates under app-operations/templates/<game>/. A card may have no visible name or its art may be partially covered: use a masked template (maskPath; white = visible pixels, black = ignored) plus exposed suit/rank/cost/corners; try partial art matching and return candidates with confidence. If candidates remain ambiguous, ask the user instead of guessing or acting; never infer a hidden card solely from its position. Card-library templates should include full art, rank/suit/cost crops and masks, and an anchor for each slot.`
+- Card games: use one window-anchored observer box per hand/board slot so table movement needs no image. Recognize a card by rank/suit/cost/frame first, then a per-card art template, then name OCR only if the name is actually visible, then slot/order/deck context. Store reusable per-game templates under app-operations/<game>/templates/. A card may have no visible name or its art may be partially covered, including a top-left survivor area with a slanted/diagonal cut: use a masked template (maskPath, or a maskPaths array that is tried in order with the best score kept; white = visible pixels, black = ignored) plus exposed suit/rank/cost/corners; try partial art matching and return candidates with confidence. If candidates remain ambiguous, ask the user instead of guessing or acting; never infer a hidden card solely from its position. Card-library templates should include full art, full-card and art masks for top-left triangles/strips of several angles, rank/suit/cost crops, and an anchor for each slot.`
+
+/** Observer guidance when native CUA (not Better DSH computer_*) provides input. */
+const OBSERVER_COEXIST_PROMPT = OBSERVER_PROMPT
+  .replace(
+    /Windows: computer_mouse action=windows[^\n]*/,
+    'Windows: use the native CUA window/app tools for hwnd, process, title and bounds. For observer_box_add, pass a window anchor with hwnd or process+title; the overlay follows window moves by querying Win32 geometry, not by screenshots.',
+  )
+  .replace(
+    'Localize once: use ui_tree/ui_verify for native controls, or game_observe/screen_localize with templates/OCR for web, Electron or games.',
+    'Localize once: use the native CUA accessibility tree for native controls, or game_observe/screen_localize with templates/OCR for web, Electron or games.',
+  )
+  .replace(
+    'Full loop for a button: windows/localize -> observer_box_add -> observer_observe{mode:"position"} (optionally change/state/crop) -> perform the action -> observer_observe -> app_operation_record{use_recording:true}. Record only the operation recipe/verification; never record tokens, chat content or private data. Start with computer_start for input, and computer_stop before asking the user.',
+    'Full loop for a button: localize -> observer_box_add -> observer_observe{mode:"position"} (optionally change/state/crop) -> perform the action with native CUA -> observer_observe -> app_operation_record{use_recording:true}. Record only the operation recipe/verification; never record tokens, chat content or private data. Use native CUA for input and release it before asking.',
+  )
 
 
 /** Prompt section that points the agent at per-application operation recipes. */
 const APP_OPERATIONS_PROMPT = dir => `## App operation recipes
-Application operation recipes live in ${dir}/<App>.md (for example QQ.md or a game name).
-- Before operating an application, read its recipe if present; follow the recorded short path and verification.
+Each application has a folder in ${dir}/<App>/ (for example QQ/ or a game name).
+- ${dir}/<App>/how-to.md contains how to operate it: procedures, short paths, verification and recorded steps.
+- ${dir}/<App>/notes.md contains explanations, rules, caveats and strategy/card notes.
+- Before operating an application, read both files if present; follow the recorded short path and verification. If only one exists, use it.
 - Record effective operation segments automatically with app_operation_record after the AI verifies the result; do not ask for routine confirmation.
 - Ask the user only when you are unsure whether a segment/action should be recorded, then call app_operation_record with confirmed=true after confirmation. This is a question about recording, not permission to perform the action.
-- app_operation_record prunes screenshots/observations, failed/no-op actions, duplicate moves and move+click redundancy, and keeps .history versions.
+- app_operation_record writes to <App>/how-to.md, prunes screenshots/observations, failed/no-op actions, duplicate moves and move+click redundancy, and keeps .history versions inside the app folder. It never overwrites notes.md. With automatic action recording active, call it with use_recording:true; clear_recording:true clears the segment after writing.
 - Record effective segments including high-risk ones automatically; that is only recording, so still follow the safety rules for executing external/destructive actions.
-- Only record how to operate (steps, preconditions, summaries, pitfalls), never credentials, tokens, chat content, private data or raw screenshots. One file per app/game; sections per operation.`
+- When learning or playing a game, read app-operations/<game>/notes.md and app-operations/<game>/how-to.md first. If rules are missing or possibly outdated, consult BOTH official rules/documentation and third-party wikis/guides, then cross-check turn structure, resources, board/frontline, combat/retaliation, deck limits and win conditions. Record sources and dates; explicitly mark conflicts or version-dependent rules, and ask the user to confirm before relying on uncertain rules. The official rules site may be unmaintained; use third-party sources as cross-checks, not as infallible truth. Write rules and explanations into notes.md and update after user confirmation.
+- Only record how to operate (steps, preconditions, summaries, pitfalls), never credentials, tokens, chat content, private data or raw screenshots. One folder per app/game: how-to.md for operation steps, notes.md for rules and explanations.`
 
 /** Prompt section shown to the agent when the optional mail binary is absent. */
 const MAIL_MISSING_PROMPT = `## Mail unavailable
@@ -180,6 +234,14 @@ The user turned off the Better DSH computer-use tools (computerEnabled=false). D
 /** Prompt section shown when another computer-use provider owns the slot. */
 const COMPUTER_CONFLICT_PROMPT = `## Computer control unavailable (provider conflict)
 Another computer-use provider is already registered, so the Better DSH computer_* tools are not registered to avoid two controllers fighting over one desktop. Do not try to use computer_* tools. Tell the user to disable the other computer-use provider (or turn off Better DSH computer control), reload, and then enable only one provider. Never mix two computer-use providers in one workflow.`
+
+/** Prompt section for coexistence with DSH's native CUA provider. */
+const COMPUTER_COEXIST_PROMPT = provider => `## Computer control: native CUA + Better DSH vision tools
+Native provider ${String(provider)} owns the computerUse slot. Use the native CUA tools for pointer, keyboard, window/app control and screenshots. Better DSH computer_* tools are not registered; do not call computer_start, computer_mouse, or other computer_* tools.
+The Better DSH tools for local vision and observation remain available: game_observe, screen_localize, screen_text_watch, self_service_wait watch_text, observer_box_add/observe/list/remove/clear. Use them for OCR, template matching, state caches and click-through observer boxes; they do not control input.
+- For games, use game_observe/screen_localize first and follow app-operations/<game>/notes.md and how-to.md.
+- Never use Better DSH computer_* while native CUA is active. There must be only one input controller.
+- The app_operation_record tool still records recipes into app-operations/<App>/how-to.md.`
 /** Session ids the latest health scan found corrupt; deletable despite not being managed. */
 const lastCorrupt = new Set()
 
@@ -205,6 +267,16 @@ export const Config = z.object({
     .boolean()
     .default(true)
     .description('Snapshot the workspace before each user turn and offer a session-turn undo action.'),
+  uiStyleEnabled: z
+    .boolean()
+    .default(true)
+    .volatile()
+    .description('Apply the Better DSH warm Identity Gate palette to the interface.'),
+  startupSplashEnabled: z
+    .boolean()
+    .default(true)
+    .volatile()
+    .description('Show the Better DSH startup animation once per browser session.'),
   maxUndoFiles: z
     .number()
     .default(50000)
@@ -243,6 +315,51 @@ export const Config = z.object({
     .default(true)
     .volatile()
     .description('Register the Better DSH computer-use tools and claim the computerUse provider slot. Disable it to keep another provider or hide these tools.'),
+  coexistWithNativeCua: z
+    .boolean()
+    .default(true)
+    .volatile()
+    .description('When another provider owns the computerUse slot, keep the Better DSH game/screen/observer tools available while computer_* stays disabled.'),
+  focusUiOnQuestion: z
+    .boolean()
+    .default(true)
+    .volatile()
+    .description('Bring the DeepSeek Harness window to the foreground whenever the agent asks the user a question.'),
+  githubRepository: z
+    .string()
+    .default('')
+    .volatile()
+    .description('GitHub repository for plugin uploads (owner/repo or github.com URL).'),
+  githubBranch: z
+    .string()
+    .default('main')
+    .volatile()
+    .description('GitHub branch used for plugin source uploads.'),
+  githubContent: z
+    .string()
+    .default('source')
+    .volatile()
+    .description('GitHub upload content: source (default), source+release, or release.'),
+  githubTrigger: z
+    .string()
+    .default('ask')
+    .volatile()
+    .description('GitHub upload trigger: ask (suggest after plugin changes, confirm first), auto, or manual.'),
+  githubToken: z
+    .string()
+    .default('')
+    .volatile()
+    .description('GitHub fine-grained PAT with repository contents and release write access. Stored locally, never returned in settings snapshots.'),
+  githubReleaseZip: z
+    .string()
+    .default('')
+    .volatile()
+    .description('Absolute path to the release zip used for source+release or release uploads.'),
+  githubReleaseTag: z
+    .string()
+    .default('')
+    .volatile()
+    .description('Release tag; empty uses v<package version>.'),
 })
 
 /** One failure with a stable code and the HTTP status the route answers. */
@@ -568,18 +685,92 @@ export function apply(ctx, config) {
     defineTool({
       name: 'session_sync_settings',
       description:
-        'Read or update session-sync settings: the directory that receives imported sessions, and the default state of the export dialog include-workspace option. Omit every field to read the current settings.',
+        'Read or update session-sync settings: import root, export include-workspace default, and interface toggles. Omit every field to read the current settings.',
       parameters: {
         importRoot: { type: 'string', description: 'Absolute directory for imported sessions; empty string restores the default location' },
         includeWorkspaceByDefault: { type: 'boolean', description: 'Default include-workspace state for exports' },
+        uiStyleEnabled: { type: 'boolean', description: 'Enable the Better DSH warm Identity Gate interface palette' },
+        startupSplashEnabled: { type: 'boolean', description: 'Enable the Better DSH startup animation' },
       },
       output: TEXT_OUTPUT,
       async execute(args) {
         const patch = {}
         if (typeof args.importRoot === 'string') patch.importRoot = args.importRoot
         if (typeof args.includeWorkspaceByDefault === 'boolean') patch.includeWorkspaceByDefault = args.includeWorkspaceByDefault
+        if (typeof args.uiStyleEnabled === 'boolean') patch.uiStyleEnabled = args.uiStyleEnabled
+        if (typeof args.startupSplashEnabled === 'boolean') patch.startupSplashEnabled = args.startupSplashEnabled
         if (Object.keys(patch).length === 0) return JSON.stringify(settingsSnapshot(config))
         return JSON.stringify(await saveSettings(ctx, config, patch))
+      },
+    }),
+    defineTool({
+      name: 'github_upload',
+      description:
+        'Upload the Better DSH plugin source and/or a release zip to GitHub. Repository, branch, content and release fields can override plugin settings. In trigger=ask mode the first call returns confirmationRequired; ask the user, then call again with confirm=true. Never put the GitHub token in chat.',
+      parameters: {
+        repository: { type: 'string', description: 'owner/repo or https://github.com/owner/repo; overrides githubRepository' },
+        branch: { type: 'string', description: 'Branch; overrides githubBranch' },
+        content: { type: 'string', description: 'source (default), source+release, or release; overrides githubContent' },
+        message: { type: 'string', description: 'Commit message / release body' },
+        releaseZip: { type: 'string', description: 'Absolute release zip path; overrides githubReleaseZip' },
+        releaseTag: { type: 'string', description: 'Release tag; empty uses v<package version>' },
+        confirm: { type: 'boolean', description: 'true after the user approves an ask-trigger upload' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        const trigger = String(configValue(config.githubTrigger, 'ask') ?? 'ask')
+        const repository = typeof args.repository === 'string'
+          ? args.repository.trim()
+          : String(configValue(config.githubRepository, '') ?? '').trim()
+        const branch = typeof args.branch === 'string'
+          ? args.branch.trim()
+          : String(configValue(config.githubBranch, '') ?? '').trim()
+        const content = typeof args.content === 'string'
+          ? args.content.trim()
+          : String(configValue(config.githubContent, 'source') ?? 'source')
+        if (trigger === 'ask' && args.confirm !== true) {
+          return JSON.stringify({
+            ok: false,
+            confirmationRequired: true,
+            message: 'Ask the user before uploading to GitHub. After approval, call github_upload again with confirm=true.',
+            repository,
+            branch,
+            content,
+          })
+        }
+        if (!['source', 'source+release', 'release'].includes(content)) {
+          return JSON.stringify({ ok: false, error: 'content must be source, source+release or release' })
+        }
+        if (repository.length === 0) {
+          return JSON.stringify({ ok: false, error: 'GitHub repository is not configured; set githubRepository or pass repository' })
+        }
+        const configuredToken = configValue(config.githubToken, '')
+        const token = typeof configuredToken === 'string' && configuredToken.trim().length > 0
+          ? configuredToken.trim()
+          : String(process.env.GITHUB_TOKEN || '').trim()
+        try {
+          const value = await uploadPluginToGitHub({
+            root: PLUGIN_ROOT,
+            token,
+            repository,
+            branch,
+            content,
+            message: typeof args.message === 'string' ? args.message : undefined,
+            releaseZip: typeof args.releaseZip === 'string'
+              ? args.releaseZip
+              : String(configValue(config.githubReleaseZip, '') ?? ''),
+            releaseTag: typeof args.releaseTag === 'string'
+              ? args.releaseTag
+              : String(configValue(config.githubReleaseTag, '') ?? ''),
+          })
+          return JSON.stringify(value)
+        } catch (error) {
+          return JSON.stringify({
+            ok: false,
+            error: error instanceof Error ? error.message : String(error),
+            status: error?.status,
+          })
+        }
       },
     }),
     defineTool({
@@ -1031,7 +1222,9 @@ export function apply(ctx, config) {
       parameters: {},
       output: TEXT_OUTPUT,
       async execute() {
-        return JSON.stringify(await startComputer(PLUGIN_ROOT))
+        const result = await startComputer(PLUGIN_ROOT)
+        await ensureRecording('auto')
+        return JSON.stringify(result)
       },
     }),
     defineTool({
@@ -1040,7 +1233,9 @@ export function apply(ctx, config) {
       parameters: {},
       output: TEXT_OUTPUT,
       async execute(args, exec) {
-        return JSON.stringify(await stopComputer(PLUGIN_ROOT, 'tool'))
+        const result = await stopComputer(PLUGIN_ROOT, 'tool')
+        await stopRecording()
+        return JSON.stringify(result)
       },
     }),
     defineTool({
@@ -1049,7 +1244,9 @@ export function apply(ctx, config) {
       parameters: {},
       output: TEXT_OUTPUT,
       async execute() {
-        return JSON.stringify(await computerStatus(PLUGIN_ROOT))
+        const result = await computerStatus(PLUGIN_ROOT)
+        if (result.stopped) await stopRecording().catch(() => {})
+        return JSON.stringify(result)
       },
     }),
     defineTool({
@@ -1072,7 +1269,7 @@ export function apply(ctx, config) {
     defineTool({
       name: 'computer_mouse',
       description:
-        'Control the mouse, query/drag windows, and verify native controls without full screenshots. Window actions: windows (list), drag_window (standard title bar, keeps new position), ui_tree, ui_verify (UIA rect + small cropped screenshot for read_image), ui_click, ui_set_value. Mouse actions: move, click, double_click, right_click, drag, scroll. Coordinates are physical screen pixels; moves use slow-fast-slow easing by default.',
+        'Control the mouse, query/drag windows, and verify native controls without full screenshots. Window actions: windows (list), drag_window (standard title bar, keeps new position), ui_tree, ui_verify (UIA rect + small cropped screenshot for read_image), ui_click, ui_set_value. Mouse actions: move, click, double_click, right_click, drag, scroll. Coordinates are physical screen pixels; moves use slow-fast-slow easing by default. The helper automatically waits ~500 ms after moving to the target before clicking/dragging/scrolling, and after the action; separate wait steps for input registration are unnecessary.',
       parameters: {
         action: { type: 'string', required: true, description: 'windows | drag_window | ui_tree | ui_verify | ui_click | ui_set_value | move | click | double_click | right_click | drag | scroll' },
         x: { type: 'number', description: 'Target/start X in physical pixels' },
@@ -1101,7 +1298,15 @@ export function apply(ctx, config) {
       },
       output: TEXT_OUTPUT,
       async execute(args) {
-        return JSON.stringify(await computerMouse(PLUGIN_ROOT, args))
+        try {
+          await ensureRecording('auto')
+          const result = await computerMouse(PLUGIN_ROOT, args)
+          await recordStep(args)
+          return JSON.stringify(result)
+        } catch (error) {
+          if (String(error?.message ?? error).includes('操作已被人为打断')) await stopRecording().catch(() => {})
+          throw error
+        }
       },
     }),
     defineTool({
@@ -1122,8 +1327,18 @@ export function apply(ctx, config) {
       async execute(args, exec) {
         const steps = Array.isArray(args.steps) ? args.steps : []
         if (steps.length === 0) throw new Error('steps must contain at least one step')
-        const startedHere = (await computerStatus(PLUGIN_ROOT)).overlayRunning !== true
-        if (startedHere) await startComputer(PLUGIN_ROOT)
+        const status = await computerStatus(PLUGIN_ROOT)
+        if (status.stoppedReason === 'ctrl+e') {
+          await stopRecording().catch(() => {})
+          throw new Error(COMPUTER_INTERRUPT_MESSAGE)
+        }
+        const startedHere = status.overlayRunning !== true
+        if (startedHere) {
+          await startComputer(PLUGIN_ROOT)
+          await ensureRecording('auto')
+        } else {
+          await ensureRecording('auto')
+        }
         const results = []
         let failure = null
         const mouseActions = new Set(['move', 'click', 'double_click', 'right_click', 'drag', 'scroll', 'windows', 'drag_window', 'ui_tree', 'ui_verify', 'ui_click', 'ui_set_value'])
@@ -1151,15 +1366,20 @@ export function apply(ctx, config) {
                 throw new Error(`step ${index} has unknown action: ${action}`)
               }
               results.push({ index, action, ok: true, result })
+              await recordStep(step)
             } catch (error) {
               failure = { message: String(error?.message ?? error).slice(0, 500) }
               results.push({ index, action, ok: false, error: failure.message })
-              if (args.stop_on_error !== false) break
+              if (args.stop_on_error !== false || failure.message.includes('操作已被人为打断')) break
             }
           }
         } finally {
           if (startedHere && args.keep_open !== true) {
-            try { await stopComputer(PLUGIN_ROOT, 'computer_steps') } catch { /* best effort */ }
+            try {
+              const finalStatus = await computerStatus(PLUGIN_ROOT)
+              if (!finalStatus.stopped) await stopComputer(PLUGIN_ROOT, 'computer_steps')
+            } catch { /* best effort */ }
+            await stopRecording().catch(() => {})
           }
         }
         return JSON.stringify({ ok: failure === null, startedHere, steps: results, ...(failure === null ? {} : { error: failure }) })
@@ -1172,6 +1392,10 @@ export function apply(ctx, config) {
       parameters: {
         seconds: { type: 'number', description: 'Seconds to wait; default 300, max 1800' },
         reason: { type: 'string', description: 'Short reason recorded in the result' },
+        watch_text: { type: 'array', items: { type: 'string' }, description: 'Optional phrases to monitor; return early when one appears' },
+        watch_interval_ms: { type: 'number', description: 'OCR interval while watching, default 1000, min 250, max 10000' },
+        watch_region: { type: 'object', additionalProperties: true, description: 'Optional capture region {x,y,width,height}' },
+        watch_ocr: { type: 'string', description: 'windows | tesseract | auto (default windows)' },
       },
       output: TEXT_OUTPUT,
       async execute(args, exec) {
@@ -1187,6 +1411,12 @@ export function apply(ctx, config) {
         }
         const deadline = Date.now() + seconds * 1000
         const reason = typeof args.reason === 'string' ? args.reason.slice(0, 200) : ''
+        const watchPhrases = Array.isArray(args.watch_text)
+          ? args.watch_text.filter(item => typeof item === 'string').map(item => item.trim()).filter(Boolean).slice(0, 50)
+          : []
+        const watchIntervalMs = Math.max(250, Math.min(10000, Number(args.watch_interval_ms ?? 1000) || 1000))
+        const watchRegion = args.watch_region !== null && typeof args.watch_region === 'object' ? args.watch_region : {}
+        let nextWatch = 0
         const stopNow = () => {
           try { ctx.get('goals')?.disarm?.(agent) } catch { /* goal service may be absent */ }
         }
@@ -1196,7 +1426,31 @@ export function apply(ctx, config) {
             return JSON.stringify({ ok: true, stopped: true, waitedSeconds: Math.round((seconds * 1000 - (deadline - Date.now())) / 1000), reason })
           }
           if (exec?.signal?.aborted) throw new Error('self_service_wait aborted')
-          await new Promise(resolve => setTimeout(resolve, Math.min(1000, deadline - Date.now())))
+          if (watchPhrases.length > 0 && Date.now() >= nextWatch) {
+            try {
+              const result = await checkScreenText(PLUGIN_ROOT, {
+                phrases: watchPhrases,
+                ...watchRegion,
+                ocr: args.watch_ocr,
+              })
+              if (result.matched.length > 0) {
+                return JSON.stringify({
+                  ok: true,
+                  stopped: false,
+                  interrupted: true,
+                  reason: 'screen-text',
+                  matched: result.matched,
+                  waitedSeconds: Math.round((seconds * 1000 - (deadline - Date.now())) / 1000),
+                  watch: { phrases: watchPhrases },
+                })
+              }
+            } catch {
+              // OCR failure should not end a long wait; try again on the next interval.
+            }
+            nextWatch = Date.now() + watchIntervalMs
+          }
+          const nextDelay = watchPhrases.length > 0 ? Math.max(50, nextWatch - Date.now()) : 1000
+          await new Promise(resolve => setTimeout(resolve, Math.max(1, Math.min(1000, nextDelay, deadline - Date.now()))))
         }
         if (existsSync(SELF_SERVICE_STOP_FILE)) stopNow()
         return JSON.stringify({ ok: true, stopped: existsSync(SELF_SERVICE_STOP_FILE), waitedSeconds: seconds, reason })
@@ -1205,11 +1459,13 @@ export function apply(ctx, config) {
     defineTool({
       name: 'app_operation_record',
       description:
-        'Record an effective application operation segment automatically. The host prunes screenshots/observations, failed/no-op actions, duplicate moves and move+click duplication, and keeps the previous file in app-operations/.history/<app>/. Ask the user only if uncertain whether this segment should be recorded; after confirmation pass confirmed=true. High-risk actions are recorded automatically too (recording choice, not permission to perform them).',
+        'Record an effective application operation segment automatically. When use_recording is true, the actions recorded by computer_start/computer_recording_start are used. The host prunes screenshots/observations, failed/no-op actions, duplicate moves and move+click duplication, and keeps the previous file in app-operations/<app>/.history/. Writes only app-operations/<app>/how-to.md; notes.md is preserved. Ask the user only if uncertain whether this segment should be recorded; after confirmation pass confirmed=true. High-risk actions are recorded automatically too (recording choice, not permission to perform them).',
       parameters: {
-        app: { type: 'string', required: true, description: 'Application/game name; file app-operations/<app>.md' },
+        app: { type: 'string', required: true, description: 'Application/game name; folder app-operations/<app>/ (how-to.md and notes.md)' },
         operation: { type: 'string', required: true, description: 'Operation/section title' },
         steps: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Raw action steps; observations and redundancy are pruned by the host' },
+        use_recording: { type: 'boolean', description: 'Use the current automatic computer action recording instead of steps' },
+        clear_recording: { type: 'boolean', description: 'Clear the automatic recording after a successful write' },
         summary: { type: 'string', description: 'Short AI tactical summary; no secrets or private content' },
         confidence: { type: 'string', description: 'high | medium | low, default high' },
         uncertain: { type: 'boolean', description: 'True when the AI is unsure whether to record this segment' },
@@ -1217,7 +1473,15 @@ export function apply(ctx, config) {
       },
       output: TEXT_OUTPUT,
       async execute(args) {
-        return JSON.stringify(await recordAppOperation(PLUGIN_ROOT, args))
+        const input = { ...args }
+        if (input.use_recording === true) {
+          const actions = await getRecordingActions()
+          if (actions.length === 0) throw new Error('no recorded computer actions; call computer_start or computer_recording_start first')
+          input.steps = actions
+        }
+        const result = await recordAppOperation(PLUGIN_ROOT, input)
+        if (result.ok && input.clear_recording === true) await clearRecording()
+        return JSON.stringify(result)
       },
     }),
     defineTool({
@@ -1231,7 +1495,7 @@ export function apply(ctx, config) {
         height: { type: 'number', description: 'Capture region height' },
         all: { type: 'boolean', description: 'Capture the whole virtual desktop' },
         roi: { type: 'object', additionalProperties: true, description: 'Crop inside the screenshot: {x,y,width,height}' },
-        templates: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Template list: {name,path,threshold}' },
+        templates: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Template list: {name,path,threshold,maskPath?}; maskPaths?: string[] tries several masks and keeps the best score' },
         ocr: { type: 'string', description: 'auto | none | windows | tesseract (default auto)' },
         include_image: { type: 'boolean', description: 'Also return the screenshot path for read_image; use only when uncertain' },
       },
@@ -1247,7 +1511,7 @@ export function apply(ctx, config) {
       parameters: {
         image: { type: 'string', required: true, description: 'Absolute screenshot path' },
         roi: { type: 'object', additionalProperties: true, description: 'Crop: {x,y,width,height}' },
-        templates: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Template list: {name,path,threshold}' },
+        templates: { type: 'array', items: { type: 'object', additionalProperties: true }, description: 'Template list: {name,path,threshold,maskPath?}; maskPaths?: string[] tries several masks and keeps the best score' },
         ocr: { type: 'string', description: 'auto | none | windows | tesseract (default auto)' },
       },
       output: TEXT_OUTPUT,
@@ -1325,6 +1589,25 @@ export function apply(ctx, config) {
       },
     }),
     defineTool({
+      name: 'screen_text_watch',
+      description:
+        'Monitor the screen for specified text/phrases using OCR. Blocks until a phrase appears or timeout, then returns the matched phrase (no image to the model). This is how the agent waits for game states such as “胜利/失败/确认”; it also interrupts the wait early. Use self_service_wait watch_text for a goal-preserving wait.',
+      parameters: {
+        phrases: { type: 'array', items: { type: 'string' }, required: true, description: 'Text phrases to look for; literal match after removing whitespace, case-insensitive' },
+        timeout_ms: { type: 'number', description: 'Maximum wait in ms (default 30000, max 600000)' },
+        interval_ms: { type: 'number', description: 'OCR interval in ms (default 1000, min 250, max 10000)' },
+        x: { type: 'number', description: 'Optional capture region x' },
+        y: { type: 'number', description: 'Optional capture region y' },
+        width: { type: 'number', description: 'Optional capture region width' },
+        height: { type: 'number', description: 'Optional capture region height' },
+        ocr: { type: 'string', description: 'windows | tesseract | auto (default windows)' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        return JSON.stringify(await watchScreenText(PLUGIN_ROOT, args, exec?.signal))
+      },
+    }),
+    defineTool({
       name: 'computer_keyboard',
       description:
         'Control the keyboard. action: type (text via clipboard paste), key (one key such as enter or f5), hotkey (such as ctrl+s). Requires the computer overlay; Ctrl+E stops everything.',
@@ -1336,11 +1619,58 @@ export function apply(ctx, config) {
       },
       output: TEXT_OUTPUT,
       async execute(args) {
-        return JSON.stringify(await computerKeyboard(PLUGIN_ROOT, args))
+        try {
+          await ensureRecording('auto')
+          const result = await computerKeyboard(PLUGIN_ROOT, args)
+          await recordStep(args)
+          return JSON.stringify(result)
+        } catch (error) {
+          if (String(error?.message ?? error).includes('操作已被人为打断')) await stopRecording().catch(() => {})
+          throw error
+        }
+      },
+    }),
+    defineTool({
+      name: 'computer_recording_start',
+      description: 'Start a new computer action recording. Successful mouse/keyboard/UIA/wait actions are appended; use app_operation_record with use_recording=true to save the segment. Starting a new recording clears the previous actions.',
+      parameters: {
+        label: { type: 'string', description: 'Optional label for this segment' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await startRecording(String(args.label ?? '')))
+      },
+    }),
+    defineTool({
+      name: 'computer_recording_stop',
+      description: 'Stop computer action recording and return the number of recorded actions.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await stopRecording())
+      },
+    }),
+    defineTool({
+      name: 'computer_recording_status',
+      description: 'Report whether action recording is active, its label/start time and recorded action count.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await recordingStatus())
+      },
+    }),
+    defineTool({
+      name: 'computer_recording_clear',
+      description: 'Clear the current computer action recording.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        return JSON.stringify(await clearRecording())
       },
     }),
   ]
   const computerEnabled = configValue(config.computerEnabled, true) !== false
+  const coexistWithNativeCua = configValue(config.coexistWithNativeCua, true) !== false
   const mailAvailable = existsSync(join(PLUGIN_ROOT, 'bin', 'mail.exe'))
   const computerUseService = computerEnabled ? ctx.get('computerUse') : undefined
   const existingComputerProvider = computerUseService !== undefined && computerUseService !== null
@@ -1350,8 +1680,10 @@ export function apply(ctx, config) {
     && existingComputerProvider !== undefined
     && existingComputerProvider !== 'better-dsh'
   for (const tool of tools) {
-    if (!computerEnabled && (tool.name.startsWith('computer_') || tool.name.startsWith('game_') || tool.name.startsWith('screen_') || tool.name.startsWith('observer_'))) continue
-    if (computerProviderConflict && (tool.name.startsWith('computer_') || tool.name.startsWith('game_') || tool.name.startsWith('screen_') || tool.name.startsWith('observer_'))) continue
+    const isComputerTool = tool.name.startsWith('computer_')
+    const isVisionTool = tool.name.startsWith('game_') || tool.name.startsWith('screen_') || tool.name.startsWith('observer_')
+    if (!computerEnabled && (isComputerTool || isVisionTool)) continue
+    if (computerProviderConflict && (isComputerTool || (isVisionTool && !coexistWithNativeCua))) continue
     if (!mailAvailable && tool.name.startsWith('mail_')) continue
     ctx.effect(() => ctx.tools.register(tool), `session-sync: tool ${tool.name}`)
   }
@@ -1375,6 +1707,20 @@ export function apply(ctx, config) {
       ctx.logger?.warn?.('better-dsh: self-service approval switch failed', error)
     }
   }), 'better-dsh: self-service permissions')
+
+  ctx.effect(
+    () => ctx.on('user-questions/request', async (request, next) => {
+      if (configValue(config.focusUiOnQuestion, true) !== false) {
+        try {
+          await focusDshUi()
+        } catch (error) {
+          ctx.logger?.warn?.('better-dsh: focus DSH UI before question failed', error)
+        }
+      }
+      return next()
+    }),
+    'better-dsh: focus UI on question',
+  )
 
   const promptService = ctx.get('systemPrompt')
   if (promptService !== undefined && promptService !== null && typeof promptService.section === 'function') {
@@ -1422,6 +1768,23 @@ export function apply(ctx, config) {
         }),
         'better-dsh: computer disabled prompt',
       )
+    } else if (computerProviderConflict && coexistWithNativeCua) {
+      ctx.effect(
+        () => promptService.section({
+          name: 'better-dsh.computer-coexist',
+          order: 74,
+          text: COMPUTER_COEXIST_PROMPT(existingComputerProvider),
+        }),
+        'better-dsh: computer coexist prompt',
+      )
+      ctx.effect(
+        () => promptService.section({
+          name: 'better-dsh.observer-coexist',
+          order: 75,
+          text: OBSERVER_COEXIST_PROMPT,
+        }),
+        'better-dsh: observer coexist prompt',
+      )
     } else if (computerProviderConflict) {
       ctx.effect(
         () => promptService.section({
@@ -1449,6 +1812,21 @@ export function apply(ctx, config) {
         'better-dsh: observer prompt',
       )
     }
+  }
+  if (promptService !== undefined && promptService !== null
+    && typeof promptService.section === 'function') {
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.github',
+        order: 76,
+        text: `## GitHub upload
+Use the github_upload tool only for the Better DSH plugin source/release, after changes are verified.
+It reads repository, branch, content and trigger from Settings -> Better DSH unless arguments override them.
+If it returns confirmationRequired, ask the user and retry with confirm=true only after explicit approval. When trigger is auto, verified plugin changes may be uploaded without confirmation; when manual, call it only on an explicit user request.
+Never put the GitHub PAT in chat; it is configured in Settings -> Better DSH.`,
+      }),
+      'better-dsh: github upload prompt',
+    )
   }
   if (computerEnabled && !computerProviderConflict) {
     if (computerUseService !== undefined && computerUseService !== null && typeof computerUseService.register === 'function') {
@@ -1480,7 +1858,7 @@ export function apply(ctx, config) {
   // adopt sessions whose cwd is an imported folder so they can be deleted.
   void adoptImportedSessions(ctx)
   // First-paint startup screen: injected into index.html before the app mounts.
-  installStartupSplash(ctx)
+  installStartupSplash(ctx, config)
 }
 
 /**
@@ -1510,7 +1888,7 @@ function makeAssetReader(relativePath) {
  * scrolling, and a 9 second inline fail-safe releases the page if it never starts.
  * @param {object} ctx - host context.
  */
-function installStartupSplash(ctx) {
+function installStartupSplash(ctx, config) {
   let server
   try {
     server = ctx.get('webServer')
@@ -1579,8 +1957,20 @@ function installStartupSplash(ctx) {
     splashDiagnostics.injectionCalls += 1
     splashDiagnostics.lastIndexLength = html.length
     splashDiagnostics.lastInjectedAt = new Date().toISOString()
-    if (html.includes('/better-dsh/splash.js')) return html
+    const splashEnabled = configValue(config.startupSplashEnabled, true) !== false
+    const uiStyleEnabled = configValue(config.uiStyleEnabled, true) !== false
+    const flags = '<script>window.__BETTER_DSH_SPLASH_ENABLED__='
+      + (splashEnabled ? 'true' : 'false')
+      + ';window.__BETTER_DSH_UI_STYLE_ENABLED__='
+      + (uiStyleEnabled ? 'true' : 'false')
+      + ';</script>'
     let out = html
+    if (!out.includes('__BETTER_DSH_SPLASH_ENABLED__')) {
+      if (out.includes('</head>')) out = out.replace('</head>', flags + '</head>')
+      else out = flags + out
+    }
+    if (!splashEnabled) return out
+    if (out.includes('/better-dsh/splash.js')) return out
     if (out.includes('</head>')) out = out.replace('</head>', head + '</head>')
     else out = head + out
     if (out.includes('<body>')) out = out.replace('<body>', '<body>' + body)
@@ -1946,9 +2336,15 @@ async function importArchive(ctx, config, bytes, signal) {
 
   const restored = await restoreSessionAttachments(ctx, events, archive, attachmentEntries, signal)
   const imported = rewriteSessionReferences(restored.events, header.id, newId)
-  Session.create(newId, imported, newHeader)
+  // Validate only the stored-log envelope, event sequence and inheritance
+  // cut. checkSessionLog does not replay plugin-owned projections (such as
+  // image/offload), so it is safe for archives from other DSH installations.
+  checkSessionLog(newHeader.id, newHeader, imported, undefined, 'snapshot')
 
   const persistence = ctx.get('sessionPersistence')
+  if (persistence === undefined) {
+    throw new SessionSyncError('unavailable', 'session services are unavailable', 503)
+  }
   const handle = await persistence.create(newHeader, { signal })
   try {
     await handle.append(imported)
@@ -1956,7 +2352,6 @@ async function importArchive(ctx, config, bytes, signal) {
   } finally {
     await handle.close()
   }
-  ctx.get('sessionProjectionCache')?.coldSnapshot(newHeader, SessionLogOffset(0), imported)
 
   const title = titleOf(imported)
   let workspaceAttached = false
@@ -2029,6 +2424,17 @@ function settingsSnapshot(config) {
     showManagedBadge: configValue(config.showManagedBadge, true) !== false,
     showRestartButton: configValue(config.showRestartButton, true) !== false,
     computerEnabled: configValue(config.computerEnabled, true) !== false,
+    coexistWithNativeCua: configValue(config.coexistWithNativeCua, true) !== false,
+    focusUiOnQuestion: configValue(config.focusUiOnQuestion, true) !== false,
+    uiStyleEnabled: configValue(config.uiStyleEnabled, true) !== false,
+    startupSplashEnabled: configValue(config.startupSplashEnabled, true) !== false,
+    githubRepository: String(configValue(config.githubRepository, '') ?? ''),
+    githubBranch: String(configValue(config.githubBranch, 'main') ?? 'main'),
+    githubContent: String(configValue(config.githubContent, 'source') ?? 'source'),
+    githubTrigger: String(configValue(config.githubTrigger, 'ask') ?? 'ask'),
+    githubTokenConfigured: String(configValue(config.githubToken, '') ?? '').trim().length > 0,
+    githubReleaseZip: String(configValue(config.githubReleaseZip, '') ?? ''),
+    githubReleaseTag: String(configValue(config.githubReleaseTag, '') ?? ''),
   }
 }
 
@@ -2308,7 +2714,37 @@ async function saveSettings(ctx, config, patch) {
   if (patch !== null && typeof patch === 'object' && typeof patch.deletionEnabled === 'boolean') {
     change.deletionEnabled = patch.deletionEnabled
   }
-  for (const key of ['showManagedBadge', 'showRestartButton', 'computerEnabled']) {
+  if (patch !== null && typeof patch === 'object') {
+    for (const key of ['githubRepository', 'githubBranch', 'githubReleaseTag']) {
+      if (typeof patch[key] === 'string') change[key] = patch[key].trim()
+    }
+    if (typeof patch.githubReleaseZip === 'string') {
+      const value = patch.githubReleaseZip.trim()
+      if (value.length > 0 && !isAbsolute(value)) {
+        throw new SessionSyncError('invalid-path', 'the GitHub release zip must be an absolute path', 400)
+      }
+      change.githubReleaseZip = value
+    }
+    if (typeof patch.githubContent === 'string') {
+      const value = patch.githubContent.trim()
+      if (!['source', 'source+release', 'release'].includes(value)) {
+        throw new SessionSyncError('bad-request', 'GitHub upload content must be source, source+release or release', 400)
+      }
+      change.githubContent = value
+    }
+    if (typeof patch.githubTrigger === 'string') {
+      const value = patch.githubTrigger.trim()
+      if (!['ask', 'auto', 'manual'].includes(value)) {
+        throw new SessionSyncError('bad-request', 'GitHub upload trigger must be ask, auto or manual', 400)
+      }
+      change.githubTrigger = value
+    }
+    if (patch.githubTokenClear === true) change.githubToken = ''
+    if (typeof patch.githubToken === 'string' && patch.githubToken.trim().length > 0) {
+      change.githubToken = patch.githubToken.trim()
+    }
+  }
+  for (const key of ['showManagedBadge', 'showRestartButton', 'computerEnabled', 'coexistWithNativeCua', 'focusUiOnQuestion', 'uiStyleEnabled', 'startupSplashEnabled']) {
     if (patch !== null && typeof patch === 'object' && typeof patch[key] === 'boolean') {
       change[key] = patch[key]
     }

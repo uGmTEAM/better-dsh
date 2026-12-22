@@ -43,6 +43,11 @@ window.__ModuleLoader__.load({
       'settings.title': '更好的dsh',
       'settings.heading': '更好的dsh',
       'settings.description': '会话同步、维护工具与界面增强的统一设置。',
+      'settings.categories': '设置分类',
+      'settings.tabInterface': '界面与工具',
+      'settings.tabGithub': 'GitHub',
+      'settings.tabSessions': '会话',
+      'settings.tabAccount': '账号',
       'settings.importRoot': '导入位置',
       'settings.importRootHint': '每次导入会在此目录下新建 imported-<时间>-<ID> 工作区。当前生效位置：{path}',
       'settings.pick': '选择目录',
@@ -97,11 +102,19 @@ window.__ModuleLoader__.load({
       'settings.healthSize': '占用',
       'settings.healthIssues': '异常',
       'settings.cardFeatures': '界面增强',
-      'settings.cardFeaturesHint': '更好的dsh 的界面开关，修改即时生效。',
+      'settings.cardFeaturesHint': '更好的dsh 的界面开关；界面配色即时生效，启动动画在下次加载生效。',
       'settings.featureBadge': '会话行“已同步”徽标',
       'settings.featureBadgeHint': '在受管会话行尾显示同步图标。',
       'settings.featureComputer': '计算机控制工具',
       'settings.featureComputerHint': '启用 computer_* 工具并占用 computerUse 提供者槽位；关闭后不再注册这些工具，可留给其他提供者。',
+      'settings.featureCoexist': '与原生 CUA 并存',
+      'settings.featureCoexistHint': '当其他提供者占用 computerUse 时，仍保留 Better DSH 的识图/观察工具（game_observe、screen_*、observer_*）；关闭后连这些也禁用。',
+      'settings.featureFocus': '提问时强制显示 DSH 窗口',
+      'settings.featureFocusHint': '当 AI 调用提问工具时，把 DeepSeek Harness 窗口切到前台；关闭后保持当前焦点。',
+      'settings.featureUiStyle': '暖色界面风格',
+      'settings.featureUiStyleHint': '应用 Better DSH 的暖黄色 Identity Gate 主题；关闭后恢复 DSH 默认配色。',
+      'settings.featureSplash': '启动动画',
+      'settings.featureSplashHint': '每次浏览器会话首次加载时播放启动动画；关闭后直接进入主界面。',
       'settings.featureRestart': '侧边栏重启按钮',
       'settings.featureRestartHint': '在设置按钮旁显示重启 DeepSeek Harness 的按钮。',
       'settings.cardBilibili': 'B 站账号与工具',
@@ -117,9 +130,35 @@ window.__ModuleLoader__.load({
       'settings.bilibiliLogin': '登录',
       'settings.bilibiliLogout': '退出登录',
       'settings.bilibiliLoggingIn': '验证中…',
-      'settings.splashPreview': '启动动画',
+      'settings.splashPreview': '预览启动动画',
       'settings.splashPreviewHint': '每次会话播放一次；预览会重新加载页面。',
       'settings.splashPreviewAction': '预览',
+      'settings.cardGithub': 'GitHub 上传',
+      'settings.cardGithubHint': '修改插件后把源码和/或 Release 压缩包上传到 GitHub。',
+      'settings.githubRepository': '仓库',
+      'settings.githubRepositoryHint': 'owner/repo 或 https://github.com/owner/repo；github_upload 参数也可以覆盖。',
+      'settings.githubBranch': '分支',
+      'settings.githubContent': '上传内容',
+      'settings.githubContentSource': '仅源码',
+      'settings.githubContentSourceRelease': '源码 + Release 压缩包',
+      'settings.githubContentRelease': '仅 Release 压缩包',
+      'settings.githubContentHint': '默认仅上传插件源码；Release 上传还需要填写压缩包绝对路径。',
+      'settings.githubTrigger': '触发方式',
+      'settings.githubTriggerAsk': '自动上传前询问',
+      'settings.githubTriggerAuto': '自动上传',
+      'settings.githubTriggerManual': '仅手动',
+      'settings.githubTriggerHint': 'ask：改完插件后 AI 调用上传工具，但先询问你；auto：自动上传；manual：只在明确要求时上传。',
+      'settings.githubReleaseZip': 'Release 压缩包路径',
+      'settings.githubReleaseZipHint': '可选；选择 Release 相关上传时必填绝对路径。',
+      'settings.githubReleaseTag': 'Release 标签',
+      'settings.githubToken': 'GitHub PAT',
+      'settings.githubTokenPlaceholder': 'github_pat_...',
+      'settings.githubTokenPlaceholderSet': '已配置；留空保持不变',
+      'settings.githubTokenHint': '细粒度 PAT 需要 Contents 和 Releases 写权限；只存本地，不会回显。',
+      'settings.githubClearToken': '清除 PAT',
+      'settings.githubSave': '保存 GitHub 设置',
+      'settings.githubSaving': '保存中…',
+      'settings.githubSaved': '已保存',
       'badge.managed': '已同步',
       'restart.action': '重启 DeepSeek Harness',
       'restart.short': '重启',
@@ -162,6 +201,11 @@ window.__ModuleLoader__.load({
       'settings.title': 'Better DSH',
       'settings.heading': 'Better DSH',
       'settings.description': 'Session sync, maintenance tools, and interface enhancements in one place.',
+      'settings.categories': 'Settings categories',
+      'settings.tabInterface': 'Interface & tools',
+      'settings.tabGithub': 'GitHub',
+      'settings.tabSessions': 'Sessions',
+      'settings.tabAccount': 'Accounts',
       'settings.importRoot': 'Import location',
       'settings.importRootHint': 'Each import creates an imported-<time>-<ID> workspace under this directory. Effective location: {path}',
       'settings.pick': 'Choose directory',
@@ -216,11 +260,19 @@ window.__ModuleLoader__.load({
       'settings.healthSize': 'Size',
       'settings.healthIssues': 'Issues',
       'settings.cardFeatures': 'Interface',
-      'settings.cardFeaturesHint': 'Better DSH interface switches; changes apply immediately.',
+      'settings.cardFeaturesHint': 'Better DSH interface switches; the palette applies immediately and the startup animation applies on the next load.',
       'settings.featureBadge': 'Synced badge on session rows',
       'settings.featureBadgeHint': 'Show a sync icon after managed sessions in the sidebar.',
       'settings.featureComputer': 'Computer-use tools',
       'settings.featureComputerHint': 'Register the computer_* tools and claim the computerUse provider slot. Turn off to leave the slot to another provider.',
+      'settings.featureCoexist': 'Coexist with native CUA',
+      'settings.featureCoexistHint': 'When another provider owns computerUse, keep Better DSH vision/observation tools (game_observe, screen_*, observer_*). Turn off to disable those too.',
+      'settings.featureFocus': 'Show DSH window when asking',
+      'settings.featureFocusHint': 'Bring the DeepSeek Harness window to the foreground when the agent asks a question. Turn off to keep the current focus.',
+      'settings.featureUiStyle': 'Warm interface palette',
+      'settings.featureUiStyleHint': 'Apply the Better DSH warm Identity Gate theme; turn off to use the default DSH colors.',
+      'settings.featureSplash': 'Startup animation',
+      'settings.featureSplashHint': 'Play the startup animation once per browser session; turn off to go straight to the app.',
       'settings.featureRestart': 'Sidebar restart button',
       'settings.featureRestartHint': 'Show the restart button beside Settings.',
       'settings.cardBilibili': 'Bilibili account & tools',
@@ -236,9 +288,35 @@ window.__ModuleLoader__.load({
       'settings.bilibiliLogin': 'Sign in',
       'settings.bilibiliLogout': 'Sign out',
       'settings.bilibiliLoggingIn': 'Verifying…',
-      'settings.splashPreview': 'Startup screen',
+      'settings.splashPreview': 'Preview startup animation',
       'settings.splashPreviewHint': 'Plays once per browser session; preview reloads the page.',
       'settings.splashPreviewAction': 'Preview',
+      'settings.cardGithub': 'GitHub upload',
+      'settings.cardGithubHint': 'Upload the plugin source and/or a release zip to GitHub after plugin changes.',
+      'settings.githubRepository': 'Repository',
+      'settings.githubRepositoryHint': 'owner/repo or https://github.com/owner/repo; github_upload arguments can override it.',
+      'settings.githubBranch': 'Branch',
+      'settings.githubContent': 'Upload content',
+      'settings.githubContentSource': 'Source only',
+      'settings.githubContentSourceRelease': 'Source + release zip',
+      'settings.githubContentRelease': 'Release zip only',
+      'settings.githubContentHint': 'Defaults to plugin source; release uploads also need the absolute zip path.',
+      'settings.githubTrigger': 'Trigger',
+      'settings.githubTriggerAsk': 'Ask before auto upload',
+      'settings.githubTriggerAuto': 'Auto upload',
+      'settings.githubTriggerManual': 'Manual only',
+      'settings.githubTriggerHint': 'ask: after plugin changes the agent calls the uploader but asks you first; auto: upload without asking; manual: only on request.',
+      'settings.githubReleaseZip': 'Release zip path',
+      'settings.githubReleaseZipHint': 'Optional; required for release uploads. Use an absolute path.',
+      'settings.githubReleaseTag': 'Release tag',
+      'settings.githubToken': 'GitHub PAT',
+      'settings.githubTokenPlaceholder': 'github_pat_...',
+      'settings.githubTokenPlaceholderSet': 'Configured; leave empty to keep',
+      'settings.githubTokenHint': 'A fine-grained PAT needs Contents and Releases write access; stored locally and never echoed.',
+      'settings.githubClearToken': 'Clear PAT',
+      'settings.githubSave': 'Save GitHub settings',
+      'settings.githubSaving': 'Saving…',
+      'settings.githubSaved': 'Saved',
       'badge.managed': 'Synced',
       'restart.action': 'Restart DeepSeek Harness',
       'restart.short': 'Restart',
@@ -420,18 +498,25 @@ window.__ModuleLoader__.load({
     const chipValueStyle = { fontWeight: 600 }
 
     const inputStyle = {
-      flex: '1 1 320px',
-      minWidth: '240px',
+      flex: '0 0 auto',
+      width: '100%',
+      maxWidth: '360px',
+      minWidth: '0',
       boxSizing: 'border-box',
-      padding: '7px 10px',
-      borderRadius: '8px',
+      height: '30px',
+      minHeight: '30px',
+      padding: '0 8px',
+      lineHeight: '28px',
+      borderRadius: '6px',
       border: '1px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, 0.2))',
       background: 'var(--dsw-alias-bg-layer-1, rgba(0, 0, 0, 0.02))',
       color: 'var(--dsw-alias-label-primary, #1b1b1b)',
-      fontSize: '13px',
+      fontSize: '12.5px',
       fontFamily: 'inherit',
       outline: 'none',
     }
+
+    const wideInputStyle = { ...inputStyle, maxWidth: '560px' }
 
     /** Human-readable byte size. */
     function sizeText(bytes) {
@@ -1306,7 +1391,16 @@ window.__ModuleLoader__.load({
 
     /** Feature switch for the managed-session badge. */
     function createFeatureStore() {
-      let state = { showManagedBadge: true, showRestartButton: true, computerEnabled: true }
+      let state = {
+        showManagedBadge: true,
+        showRestartButton: true,
+        computerEnabled: true,
+        coexistWithNativeCua: true,
+        focusUiOnQuestion: true,
+        uiStyleEnabled: true,
+        startupSplashEnabled: true,
+        githubTokenConfigured: false,
+      }
       const listeners = new Set()
       return {
         snapshot: () => state,
@@ -1321,6 +1415,11 @@ window.__ModuleLoader__.load({
             showManagedBadge: next.showManagedBadge !== false,
             showRestartButton: next.showRestartButton !== false,
             computerEnabled: next.computerEnabled !== false,
+            coexistWithNativeCua: next.coexistWithNativeCua !== false,
+            focusUiOnQuestion: next.focusUiOnQuestion !== false,
+            uiStyleEnabled: next.uiStyleEnabled !== false,
+            startupSplashEnabled: next.startupSplashEnabled !== false,
+            githubTokenConfigured: next.githubTokenConfigured === true,
           }
           for (const listener of [...listeners]) listener()
         },
@@ -1590,10 +1689,7 @@ window.__ModuleLoader__.load({
       const [includeWorkspace, setIncludeWorkspace] = useState(true)
       const [phase, setPhase] = useState('idle')
       const [error, setError] = useState(null)
-      const [done, setDone] = useState(null)
-      const request = useRef(null)
       const touched = useRef(false)
-      useEffect(() => () => { request.current?.abort() }, [])
       useEffect(() => {
         let alive = true
         fetch('api/session-sync/settings')
@@ -1608,47 +1704,22 @@ window.__ModuleLoader__.load({
         return () => { alive = false }
       }, [])
       const busy = phase === 'running'
-      const close = () => {
-        request.current?.abort()
-        onClose()
-      }
-      const start = async () => {
-        const controller = new AbortController()
-        request.current = controller
+      const close = () => onClose()
+      const start = () => {
         setPhase('running')
         setError(null)
-        try {
-          const query = `sessionId=${encodeURIComponent(target.sessionId)}&workspace=${includeWorkspace ? '1' : '0'}`
-          const response = await fetch(`api/session-sync/export?${query}`, {
-            signal: controller.signal,
-            headers: { accept: 'application/zip' },
-          })
-          if (!response.ok) {
-            const body = await response.json().catch(() => null)
-            throw new Error((body && body.error && body.error.message) || `HTTP ${response.status}`)
-          }
-          const blob = await response.blob()
-          const url = URL.createObjectURL(blob)
-          const anchor = document.createElement('a')
-          anchor.href = url
-          anchor.download = `${safeFilename(target.title)}-${String(target.sessionId).slice(-8)}.zip`
-          document.body.appendChild(anchor)
-          anchor.click()
-          anchor.remove()
-          setTimeout(() => { URL.revokeObjectURL(url) }, 5000)
-          setDone({
-            bytes: blob.size,
-            files: Number(response.headers.get('x-session-sync-files') || 0),
-          })
-          setPhase('done')
-          onManagedChanged?.()
-        } catch (failure) {
-          if (failure && failure.name === 'AbortError') return
-          setError(failure instanceof Error ? failure.message : String(failure))
-          setPhase('idle')
-        } finally {
-          request.current = null
-        }
+        // Let the browser download the response natively instead of reading a
+        // potentially huge zip into a Blob through fetch(). Large sessions can
+        // be hundreds of MB and fail with "Failed to fetch" in that path.
+        const query = `sessionId=${encodeURIComponent(target.sessionId)}&workspace=${includeWorkspace ? '1' : '0'}`
+        const anchor = document.createElement('a')
+        anchor.href = `api/session-sync/export?${query}`
+        anchor.download = `${safeFilename(target.title)}-${String(target.sessionId).slice(-8)}.zip`
+        document.body.appendChild(anchor)
+        anchor.click()
+        anchor.remove()
+        setPhase('done')
+        onManagedChanged?.()
       }
       const footer = phase === 'done'
         ? h('button', { type: 'button', style: primaryButton, onClick: close }, t('dialog.done'))
@@ -1672,8 +1743,7 @@ window.__ModuleLoader__.load({
       }, phase === 'done'
         ? h('div', { style: bodyStyle },
           h('div', { style: resultBoxStyle },
-            h('div', null, t('export.done', { size: sizeText(done.bytes), files: String(done.files) })),
-            h('div', { style: { marginTop: 6, color: 'var(--dsw-alias-label-secondary, #666666)' } }, t('export.download')),
+            h('div', null, t('export.download')),
           ),
         )
         : h('div', { style: bodyStyle },
@@ -1943,6 +2013,16 @@ window.__ModuleLoader__.load({
       const [health, setHealth] = useState(null)
       const [healthPhase, setHealthPhase] = useState('idle')
       const [healthError, setHealthError] = useState(null)
+      const [githubRepository, setGithubRepository] = useState('')
+      const [githubBranch, setGithubBranch] = useState('main')
+      const [githubContent, setGithubContent] = useState('source')
+      const [githubTrigger, setGithubTrigger] = useState('ask')
+      const [githubReleaseZip, setGithubReleaseZip] = useState('')
+      const [githubReleaseTag, setGithubReleaseTag] = useState('')
+      const [githubToken, setGithubToken] = useState('')
+      const [githubPhase, setGithubPhase] = useState('idle')
+      const [githubError, setGithubError] = useState(null)
+      const [activeSettingsTab, setActiveSettingsTab] = useState('interface')
       const managedSnapshot = useSyncExternalStore(managed.subscribe, managed.snapshot, managed.snapshot)
       const featureSnapshot = useSyncExternalStore(features.subscribe, features.snapshot, features.snapshot)
 
@@ -1953,6 +2033,18 @@ window.__ModuleLoader__.load({
         setEffective(typeof value.effectiveImportRoot === 'string' ? value.effectiveImportRoot : '')
         setIncludeDefault(value.includeWorkspaceByDefault !== false)
         setDeletionEnabledState(value.deletionEnabled === true)
+        setGithubRepository(typeof value.githubRepository === 'string' ? value.githubRepository : '')
+        setGithubBranch(typeof value.githubBranch === 'string' ? value.githubBranch : 'main')
+        setGithubContent(['source', 'source+release', 'release'].includes(value.githubContent) ? value.githubContent : 'source')
+        setGithubTrigger(['ask', 'auto', 'manual'].includes(value.githubTrigger) ? value.githubTrigger : 'ask')
+        setGithubReleaseZip(typeof value.githubReleaseZip === 'string' ? value.githubReleaseZip : '')
+        setGithubReleaseTag(typeof value.githubReleaseTag === 'string' ? value.githubReleaseTag : '')
+        try {
+          window.localStorage.setItem('better-dsh:splash-enabled', value.startupSplashEnabled === false ? '0' : '1')
+          window.localStorage.setItem('better-dsh:ui-style-enabled', value.uiStyleEnabled === false ? '0' : '1')
+        } catch {
+          // Storage may be unavailable in private mode.
+        }
         if (features !== undefined) features.set(value)
       }
 
@@ -2001,6 +2093,39 @@ window.__ModuleLoader__.load({
         } catch (error) {
           setPhase('error')
           setMessage(error instanceof Error ? error.message : String(error))
+        }
+      }
+
+      const saveGithub = async () => {
+        setGithubPhase('saving')
+        setGithubError(null)
+        try {
+          const patch = {
+            githubRepository,
+            githubBranch,
+            githubContent,
+            githubTrigger,
+            githubReleaseZip,
+            githubReleaseTag,
+          }
+          if (githubToken.trim().length > 0) patch.githubToken = githubToken
+          await requestSettings(patch)
+          setGithubToken('')
+          setGithubPhase('saved')
+        } catch (error) {
+          setGithubError(error instanceof Error ? error.message : String(error))
+          setGithubPhase('error')
+        }
+      }
+
+      const clearGithubToken = async () => {
+        setGithubError(null)
+        try {
+          await requestSettings({ githubTokenClear: true })
+          setGithubToken('')
+        } catch (error) {
+          setGithubError(error instanceof Error ? error.message : String(error))
+          setGithubPhase('error')
         }
       }
 
@@ -2069,6 +2194,9 @@ window.__ModuleLoader__.load({
         setFeatureError(null)
         try {
           await requestSettings({ [key]: value })
+          if (key === 'uiStyleEnabled' && typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('better-dsh:ui-style', { detail: value }))
+          }
         } catch (error) {
           setFeatureError(error instanceof Error ? error.message : String(error))
         }
@@ -2076,7 +2204,11 @@ window.__ModuleLoader__.load({
 
       const featureRows = [
         { key: 'showManagedBadge', label: t('settings.featureBadge'), hint: t('settings.featureBadgeHint'), value: featureSnapshot.showManagedBadge },
+        { key: 'uiStyleEnabled', label: t('settings.featureUiStyle'), hint: t('settings.featureUiStyleHint'), value: featureSnapshot.uiStyleEnabled },
+        { key: 'startupSplashEnabled', label: t('settings.featureSplash'), hint: t('settings.featureSplashHint'), value: featureSnapshot.startupSplashEnabled },
         { key: 'computerEnabled', label: t('settings.featureComputer'), hint: t('settings.featureComputerHint'), value: featureSnapshot.computerEnabled },
+        { key: 'coexistWithNativeCua', label: t('settings.featureCoexist'), hint: t('settings.featureCoexistHint'), value: featureSnapshot.coexistWithNativeCua },
+        { key: 'focusUiOnQuestion', label: t('settings.featureFocus'), hint: t('settings.featureFocusHint'), value: featureSnapshot.focusUiOnQuestion },
       ]
 
       const featuresCard = h(Card, {
@@ -2126,6 +2258,117 @@ window.__ModuleLoader__.load({
         ? h('p', { style: errorStyle, role: 'alert' }, t('settings.failed', { message: featureError }))
         : null)
 
+      const githubCard = h(Card, {
+        title: t('settings.cardGithub'),
+        description: t('settings.cardGithubHint'),
+      },
+      h('div', { style: fieldBlockStyle },
+        h('div', { style: labelStyle }, t('settings.githubRepository')),
+        h('input', {
+          type: 'text',
+          value: githubRepository,
+          placeholder: 'owner/repo',
+          spellCheck: false,
+          style: inputStyle,
+          onChange: (event) => { setGithubRepository(event.target.value) },
+        }),
+        h('p', { style: hintStyle }, t('settings.githubRepositoryHint')),
+      ),
+      h('div', { style: fieldBlockStyle },
+        h('div', { style: labelStyle }, t('settings.githubBranch')),
+        h('input', {
+          type: 'text',
+          value: githubBranch,
+          placeholder: 'main',
+          spellCheck: false,
+          style: inputStyle,
+          onChange: (event) => { setGithubBranch(event.target.value) },
+        }),
+      ),
+      h('div', { style: fieldBlockStyle },
+        h('div', { style: labelStyle }, t('settings.githubContent')),
+        h('select', {
+          value: githubContent,
+          style: inputStyle,
+          onChange: (event) => { setGithubContent(event.target.value) },
+        },
+        h('option', { value: 'source' }, t('settings.githubContentSource')),
+        h('option', { value: 'source+release' }, t('settings.githubContentSourceRelease')),
+        h('option', { value: 'release' }, t('settings.githubContentRelease')),
+        ),
+        h('p', { style: hintStyle }, t('settings.githubContentHint')),
+      ),
+      h('div', { style: fieldBlockStyle },
+        h('div', { style: labelStyle }, t('settings.githubTrigger')),
+        h('select', {
+          value: githubTrigger,
+          style: inputStyle,
+          onChange: (event) => { setGithubTrigger(event.target.value) },
+        },
+        h('option', { value: 'ask' }, t('settings.githubTriggerAsk')),
+        h('option', { value: 'auto' }, t('settings.githubTriggerAuto')),
+        h('option', { value: 'manual' }, t('settings.githubTriggerManual')),
+        ),
+        h('p', { style: hintStyle }, t('settings.githubTriggerHint')),
+      ),
+      h('div', { style: fieldBlockStyle },
+        h('div', { style: labelStyle }, t('settings.githubReleaseZip')),
+        h('input', {
+          type: 'text',
+          value: githubReleaseZip,
+          placeholder: 'D:\\...\\release.zip',
+          spellCheck: false,
+          style: wideInputStyle,
+          onChange: (event) => { setGithubReleaseZip(event.target.value) },
+        }),
+        h('p', { style: hintStyle }, t('settings.githubReleaseZipHint')),
+      ),
+      h('div', { style: fieldBlockStyle },
+        h('div', { style: labelStyle }, t('settings.githubReleaseTag')),
+        h('input', {
+          type: 'text',
+          value: githubReleaseTag,
+          placeholder: 'v1.1.1',
+          spellCheck: false,
+          style: inputStyle,
+          onChange: (event) => { setGithubReleaseTag(event.target.value) },
+        }),
+      ),
+      h('div', { style: fieldBlockStyle },
+        h('div', { style: labelStyle }, t('settings.githubToken')),
+        h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
+          h('input', {
+            type: 'password',
+            value: githubToken,
+            placeholder: featureSnapshot.githubTokenConfigured
+              ? t('settings.githubTokenPlaceholderSet')
+              : t('settings.githubTokenPlaceholder'),
+            autoComplete: 'off',
+            spellCheck: false,
+            style: inputStyle,
+            onChange: (event) => { setGithubToken(event.target.value) },
+          }),
+          featureSnapshot.githubTokenConfigured
+            ? h('button', { type: 'button', style: secondaryButton, onClick: () => { void clearGithubToken() } }, t('settings.githubClearToken'))
+            : null,
+        ),
+        h('p', { style: hintStyle }, t('settings.githubTokenHint')),
+      ),
+      h('div', { style: { display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' } },
+        h('button', {
+          type: 'button',
+          disabled: githubPhase === 'saving',
+          style: githubPhase === 'saving' ? { ...primaryButton, opacity: 0.65 } : primaryButton,
+          onClick: () => { void saveGithub() },
+        }, githubPhase === 'saving' ? t('settings.githubSaving') : t('settings.githubSave')),
+        githubPhase === 'saved'
+          ? h('span', { style: { color: 'var(--dsw-alias-state-success-primary, #2e7d32)', fontSize: '12.5px' } }, t('settings.githubSaved'))
+          : null,
+        githubError !== null
+          ? h('span', { style: errorStyle, role: 'alert' }, t('settings.failed', { message: githubError }))
+          : null,
+      ))
+
       const importCard = h(Card, {
         title: t('settings.cardIo'),
         description: t('settings.cardIoHint'),
@@ -2135,10 +2378,10 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' } },
           h('input', {
             type: 'text',
-            value: importRoot,
-            placeholder: defaultRoot,
-            spellCheck: false,
-            style: inputStyle,
+          value: importRoot,
+          placeholder: defaultRoot,
+          spellCheck: false,
+          style: wideInputStyle,
             onChange: (event) => { setImportRoot(event.target.value); setPhase('idle') },
           }),
           pickDirectory !== undefined
@@ -2314,17 +2557,54 @@ window.__ModuleLoader__.load({
         ))
 
       const bilibiliCard = h(BilibiliAccountCard, { t })
+      const settingsTabs = [
+        { id: 'interface', label: t('settings.tabInterface') },
+        { id: 'github', label: t('settings.tabGithub') },
+        { id: 'sessions', label: t('settings.tabSessions') },
+        { id: 'account', label: t('settings.tabAccount') },
+      ]
+      const tabButtonStyle = (active) => ({
+        appearance: 'none',
+        border: 'none',
+        borderRadius: '6px',
+        padding: '6px 10px',
+        fontSize: '12.5px',
+        fontFamily: 'inherit',
+        cursor: 'pointer',
+        fontWeight: active ? 600 : 500,
+        background: active ? 'var(--dsw-alias-bg-layer-2, rgba(0, 0, 0, 0.06))' : 'transparent',
+        color: active ? 'var(--dsw-alias-brand-primary, #2f6fbf)' : 'var(--dsw-alias-label-secondary, #666666)',
+      })
 
       return h('div', { style: pageStyle },
         h('div', null,
           h('h2', { style: { margin: 0, fontSize: '16px', fontWeight: 600 } }, t('settings.heading')),
           h('p', { style: { ...hintStyle, marginTop: '6px' } }, t('settings.description')),
         ),
-        featuresCard,
-        importCard,
-        deletionCard,
-        healthCard,
-        bilibiliCard,
+        h('div', {
+          role: 'tablist',
+          'aria-label': t('settings.categories'),
+          style: {
+            display: 'flex',
+            gap: '4px',
+            flexWrap: 'wrap',
+            paddingBottom: '6px',
+            borderBottom: '1px solid var(--dsw-alias-border-l1, rgba(0, 0, 0, 0.1))',
+          },
+        }, ...settingsTabs.map(tab => h('button', {
+          key: tab.id,
+          type: 'button',
+          role: 'tab',
+          'aria-selected': activeSettingsTab === tab.id ? 'true' : 'false',
+          style: tabButtonStyle(activeSettingsTab === tab.id),
+          onClick: () => { setActiveSettingsTab(tab.id) },
+        }, tab.label))),
+        activeSettingsTab === 'interface' ? featuresCard : null,
+        activeSettingsTab === 'github' ? githubCard : null,
+        activeSettingsTab === 'sessions'
+          ? h(React.Fragment, null, importCard, deletionCard, healthCard)
+          : null,
+        activeSettingsTab === 'account' ? bilibiliCard : null,
         enableOpen ? h(Dialog, {
           title: t('settings.enableTitle'),
           description: t('settings.enableDesc'),
@@ -2386,6 +2666,20 @@ window.__ModuleLoader__.load({
         } catch {
           force = false
         }
+        if (!force) {
+          let disabled = window.__BETTER_DSH_SPLASH_ENABLED__ === false
+          if (window.__BETTER_DSH_SPLASH_ENABLED__ === undefined) {
+            try {
+              disabled = window.localStorage.getItem('better-dsh:splash-enabled') === '0'
+            } catch {
+              disabled = false
+            }
+          }
+          if (disabled) {
+            window.__BETTER_DSH_SPLASH_BOOT__ = 'disabled'
+            return
+          }
+        }
         let shown = false
         try {
           shown = window.sessionStorage.getItem('better-dsh:splash:shown') === '1'
@@ -2435,8 +2729,15 @@ window.__ModuleLoader__.load({
       }
     }
 
+    let identityGateCleanup = null
+
     /** Apply the warm "identity gate" palette to the whole Harness shell. */
-    function applyStartupPalette(ctx) {
+    function applyStartupPalette(ctx, enabled = true) {
+      if (identityGateCleanup !== null) {
+        try { identityGateCleanup() } catch { /* noop */ }
+        identityGateCleanup = null
+      }
+      if (enabled === false) return
       const light = {
         '--dsw-alias-bg-base': '#f3efe6',
         '--dsw-alias-bg-layer-1': '#fbf7ef',
@@ -2472,20 +2773,24 @@ window.__ModuleLoader__.load({
       const tokens = {}
       for (const name of Object.keys(light)) tokens[name] = { light: light[name], dark: dark[name] }
 
+      let tokenCleanup = null
       try {
         const theme = typeof ctx.get === 'function' ? ctx.get('theme') : undefined
         if (theme !== undefined && theme !== null && typeof theme.overrideTokens === 'function') {
-          ctx.effect(() => theme.overrideTokens('better-dsh.identity-gate', tokens), 'better-dsh: identity gate palette')
+          const result = theme.overrideTokens('better-dsh.identity-gate', tokens)
+          if (typeof result === 'function') tokenCleanup = result
+          else if (result && typeof result.dispose === 'function') tokenCleanup = () => result.dispose()
         }
       } catch (error) {
         ctx.logger?.warn?.('session-sync: theme token override failed', error)
       }
 
+      let style = null
       try {
         if (typeof document === 'undefined') return
         const id = 'better-dsh-identity-gate-style'
         document.getElementById(id)?.remove()
-        const style = document.createElement('style')
+        style = document.createElement('style')
         style.id = id
         style.dataset.betterDsh = 'identity-gate'
         style.textContent = [
@@ -2493,9 +2798,12 @@ window.__ModuleLoader__.load({
           '::selection { background: rgba(255, 117, 0, 0.28); color: #171717; }',
         ].join('\n')
         ;(document.head || document.documentElement).appendChild(style)
-        ctx.effect(() => () => style.remove(), 'better-dsh: identity gate css')
       } catch (error) {
         ctx.logger?.warn?.('session-sync: theme css failed', error)
+      }
+      identityGateCleanup = () => {
+        try { if (typeof tokenCleanup === 'function') tokenCleanup() } catch { /* noop */ }
+        try { if (style !== null) style.remove() } catch { /* noop */ }
       }
     }
 
@@ -2504,7 +2812,39 @@ window.__ModuleLoader__.load({
 
       apply(ctx) {
         bootStartupSplash()
-        applyStartupPalette(ctx)
+        let styleEnabled = true
+        if (typeof window !== 'undefined') {
+          if (window.__BETTER_DSH_UI_STYLE_ENABLED__ === false) {
+            styleEnabled = false
+          } else if (window.__BETTER_DSH_UI_STYLE_ENABLED__ === undefined) {
+            try {
+              styleEnabled = window.localStorage.getItem('better-dsh:ui-style-enabled') !== '0'
+            } catch {
+              styleEnabled = true
+            }
+          }
+        }
+        applyStartupPalette(ctx, styleEnabled)
+        if (typeof window !== 'undefined') {
+          const onIdentityGate = (event) => {
+            applyStartupPalette(ctx, event !== null && event !== undefined ? event.detail !== false : false)
+          }
+          window.addEventListener('better-dsh:ui-style', onIdentityGate)
+          ctx.effect(() => () => {
+            window.removeEventListener('better-dsh:ui-style', onIdentityGate)
+            if (identityGateCleanup !== null) {
+              try { identityGateCleanup() } catch { /* noop */ }
+              identityGateCleanup = null
+            }
+          }, 'better-dsh: identity gate cleanup')
+        } else {
+          ctx.effect(() => () => {
+            if (identityGateCleanup !== null) {
+              try { identityGateCleanup() } catch { /* noop */ }
+              identityGateCleanup = null
+            }
+          }, 'better-dsh: identity gate cleanup')
+        }
         let t = fallbackTranslate
         try {
           if (typeof ctx.locale.register === 'function') {
@@ -2534,7 +2874,18 @@ window.__ModuleLoader__.load({
           try {
             const response = await fetch('api/session-sync/settings')
             const body = await response.json()
-            if (body !== null && body.ok === true) features.set(body.value)
+            if (body !== null && body.ok === true) {
+              features.set(body.value)
+              try {
+                window.localStorage.setItem('better-dsh:splash-enabled', body.value.startupSplashEnabled === false ? '0' : '1')
+                window.localStorage.setItem('better-dsh:ui-style-enabled', body.value.uiStyleEnabled === false ? '0' : '1')
+              } catch {
+                // Storage may be unavailable in private mode.
+              }
+              if (typeof window !== 'undefined' && body.value !== null && typeof body.value.uiStyleEnabled === 'boolean') {
+                window.dispatchEvent(new CustomEvent('better-dsh:ui-style', { detail: body.value.uiStyleEnabled }))
+              }
+            }
           } catch (error) {
             ctx.logger?.warn?.('session-sync: feature settings read failed', error)
           }

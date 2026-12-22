@@ -137,6 +137,7 @@ export async function restoreSessionAttachments(ctx, events, archive, attachment
     if (typeof entry?.key === 'string' && typeof entry?.path === 'string') byKey.set(entry.key, entry)
   }
   const refs = collectImageRefs(events)
+  const offloaded = collectOffloadedImages(events)
   const mapping = new Map()
   const available = new Set()
   const missing = new Map()
@@ -185,25 +186,52 @@ export async function restoreSessionAttachments(ctx, events, archive, attachment
     }
   }
 
-  const transformed = transformImageBlocks(events, (block) => {
-    const key = attachmentKey(block.attachment)
-    const replacement = mapping.get(key)
-    if (replacement !== undefined) {
-      const next = { ...block, attachment: replacement }
-      if (Object.prototype.hasOwnProperty.call(block, 'encodedBytes') && Number.isFinite(replacement.bytes)) {
-        next.encodedBytes = replacement.bytes
+  const transformed = events.map((event) => {
+    let imageIndex = 0
+    return transformImageBlocks(event, (block) => {
+      const partIndex = imageIndex
+      imageIndex += 1
+      const key = attachmentKey(block.attachment)
+      const replacement = mapping.get(key)
+      if (replacement !== undefined) {
+        const next = { ...block, attachment: replacement }
+        if (Object.prototype.hasOwnProperty.call(block, 'encodedBytes') && Number.isFinite(replacement.bytes)) {
+          next.encodedBytes = replacement.bytes
+        }
+        return next
       }
-      return next
-    }
-    if (missing.has(key)) {
-      stats.imagesReplaced += 1
-      return imagePlaceholder(block, missing.get(key))
-    }
-    return block
+      if (missing.has(key)) {
+        // An image/offload event refers to the image by its position in an
+        // earlier event. Keep that block even when the bytes are absent so the
+        // offload projection still has a valid target.
+        if (offloaded.has(`${event?.seq}:${partIndex}`)) return block
+        stats.imagesReplaced += 1
+        return imagePlaceholder(block, missing.get(key))
+      }
+      return block
+    })
   })
 
   stats.attachmentsMissing = missing.size
   return { events: transformed, stats, missing: [...missing.entries()] }
+}
+
+/**
+ * Collect `{event.seq}:{imageIndex}` entries covered by image/offload events.
+ * Those images must remain image blocks even when their bytes are unavailable;
+ * otherwise the offload event points at a removed image and fails validation.
+ */
+function collectOffloadedImages(events) {
+  const offloaded = new Set()
+  for (const event of events) {
+    if (event?.type !== 'image/offload') continue
+    const targets = Array.isArray(event.data?.targets) ? event.data.targets : []
+    for (const target of targets) {
+      if (!Number.isInteger(target?.seq) || !Array.isArray(target?.imageIndexes)) continue
+      for (const index of target.imageIndexes) offloaded.add(`${target.seq}:${index}`)
+    }
+  }
+  return offloaded
 }
 
 async function saveOne(store, input, signal) {

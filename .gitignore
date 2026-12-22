@@ -5,7 +5,8 @@ bin/mail.exe
 *.tmp
 *.token
 *.dpapi
-app-operations/.history/
+app-operations/*/.history/
+app-operations/KARDS/templates/
 *.whl
 *.msi
 .env

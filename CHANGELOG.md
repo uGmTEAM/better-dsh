@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.1 — work copy
+
+### Added
+
+- Ctrl+E interruption is reported explicitly to the agent as a user interruption; computer_steps no longer auto-restarts after a Ctrl+E stop.
+- Automatic computer action recording: computer_start and computer_recording_start record mouse/keyboard/UIA/wait actions; app_operation_record{use_recording:true} saves the segment and can clear it after writing.
+- Settings toggle `focusUiOnQuestion` (default on): ask_user_question brings the DeepSeek Harness window to the foreground so questions are visible over a game; implementation uses a host user-questions/request listener and focus-dsh-ui.ps1.
+- Screen text monitor: `screen_text_watch` blocks while OCR watches for phrases and returns as soon as one appears; `self_service_wait` accepts `watch_text` and returns early with `interrupted:true`/matched phrases.
+- Mouse input helper now settles 500 ms after moving to a target before click/drag/scroll and after the action, so callers no longer need separate wait steps for input registration.
+- End-turn clicks are specified as: click once, wait 100 ms, click again; do not spend time verifying the click.
+- Game-rule learning prompt: cross-check official documentation and third-party wikis/guides, record source/date, mark conflicts and confirm uncertain rules with the user. KARDS draft rules were added to app-operations/KARDS/notes.md.
+- App operations are now stored per app in a folder: `app-operations/<App>/how-to.md` for procedures and `app-operations/<App>/notes.md` for rules/explanations. `app_operation_record` writes only how-to.md and keeps history under the app folder; per-app templates moved to `app-operations/<App>/templates/`.
+- Native DSH CUA coexistence: when another provider owns `computerUse`, `coexistWithNativeCua` (default on) keeps `game_observe`, `screen_*`, and `observer_*` tools registered while Better DSH's `computer_*` tools remain disabled. The new toggle is available in Settings → Better DSH.
+
 ## 1.1.0 — 2026-12-19
 
 ### Added

@@ -3,6 +3,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$script:InputSettleMs = 500
 Add-Type -AssemblyName System.Windows.Forms
 
 Add-Type @"
@@ -118,6 +119,8 @@ function Invoke-Command($command) {
             if ($null -ne $command.x -and $null -ne $command.y) {
                 Move-Smooth ([int]$command.x) ([int]$command.y) ([int]$command.durationMs)
             }
+            # The game/UI needs a frame after the cursor arrives; click only after settling.
+            Start-Sleep -Milliseconds $script:InputSettleMs
             $flags = Get-ButtonFlags ([string]$command.button)
             $count = [Math]::Max(1, [int]$command.count)
             for ($i = 0; $i -lt $count; $i++) {
@@ -126,26 +129,31 @@ function Invoke-Command($command) {
                 [BetterDshInput]::mouse_event([uint32]$flags[1], 0, 0, 0, [UIntPtr]::Zero)
                 if ($i -lt $count - 1) { Start-Sleep -Milliseconds 70 }
             }
+            Start-Sleep -Milliseconds $script:InputSettleMs
             return @{ ok = $true }
         }
         'drag' {
             if ($null -ne $command.x -and $null -ne $command.y) {
                 Move-Smooth ([int]$command.x) ([int]$command.y) ([int]$command.durationMs)
             }
+            Start-Sleep -Milliseconds $script:InputSettleMs
             $flags = Get-ButtonFlags ([string]$command.button)
             [BetterDshInput]::mouse_event([uint32]$flags[0], 0, 0, 0, [UIntPtr]::Zero)
             Start-Sleep -Milliseconds 80
             Move-Smooth ([int]$command.toX) ([int]$command.toY) ([int]$command.durationMs)
-            Start-Sleep -Milliseconds 80
+            Start-Sleep -Milliseconds $script:InputSettleMs
             [BetterDshInput]::mouse_event([uint32]$flags[1], 0, 0, 0, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds $script:InputSettleMs
             return @{ ok = $true }
         }
         'scroll' {
             if ($null -ne $command.x -and $null -ne $command.y) {
                 Move-Smooth ([int]$command.x) ([int]$command.y) ([int]$command.durationMs)
             }
+            Start-Sleep -Milliseconds $script:InputSettleMs
             $amount = [int]$command.amount
             [BetterDshInput]::mouse_event(0x0800, 0, 0, $amount * 120, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds $script:InputSettleMs
             return @{ ok = $true }
         }
         'key' {
