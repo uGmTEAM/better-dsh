@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-sync",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "Better DSH: session zip export/import, startup splash, Bilibili, mail and Windows computer-use tools.",
   "type": "module",
@@ -37,6 +37,7 @@
     "screen-localize.py",
     "windows-ocr.ps1",
     "reverse.js",
+    "disk.js",
     "undo.js",
     "github.js",
     "bilibili.js",

@@ -55,6 +55,14 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - 推荐基础包：ExeInfo PE、dnSpyEx（dnSpy 维护分支）、ILSpyCmd、Detect It Easy、x64dbg、Resource Hacker、HxD、strings、7-Zip；可选 Ghidra、jadx/apktool、Frida 等；
 - 插件级 gate 只覆盖 `reverse_*` 工具；不要把逆向工具直接塞进 shell 命令来绕过保护。
 
+### 磁盘空间保护
+
+- 新增 `disk_space` 工具，返回目标盘剩余百分比；阈值固定为 **15%**；
+- Agent 在下载、安装、构建或生成大文件前必须先检查目标盘；低于 15% 时不自动执行，而是报告磁盘状态并询问用户；
+- `bili_download` 和 `mail_read{save_attachments:true}` 会在低于 15% 时拒绝执行，只有用户明确同意后重试并传 `allow_low_disk=true` 才继续；
+- 逆向工具不会自动预装，插件启动/加载时不会下载任何逆向工具；只在实际任务需要时按需安装；
+- `better-dsh.disk-space` 提示词段负责约束 Agent 自身的下载/构建行为。
+
 ### 游戏感知与定位
 
 - `game_observe`：截图后本地算 dHash、模板匹配、OCR，不把图片发给模型；同 hash/同一区域复用上次分析；只有 `include_image` 或不确定时才把图交给 VLM；
@@ -174,27 +182,22 @@ dsh plugin install /path/to/session-sync
 | `showRestartButton` | true | 侧边栏显示重启按钮 |
 | `uiStyleEnabled` | true | 应用 Better DSH 的暖黄色 Identity Gate 界面配色 |
 | `startupSplashEnabled` | true | 每个浏览器会话首次加载时播放启动动画 |
-| `githubRepository` | 空 | GitHub 上传仓库，`owner/repo` 或 github.com URL |
-| `githubBranch` | main | GitHub 上传分支 |
-| `githubContent` | source | 上传内容：`source`、`source+release` 或 `release` |
 | `githubTrigger` | ask | 上传触发：`ask`、`auto` 或 `manual` |
 | `githubToken` | 空 | 细粒度 GitHub PAT；只存本地，不在设置快照中回显 |
-| `githubReleaseZip` | 空 | Release 压缩包绝对路径；选择 release 内容时必填 |
-| `githubReleaseTag` | 空 | Release 标签；空则使用 `v<package version>` |
 | `computerEnabled` | true | 注册计算机控制工具并占用 `computerUse` 槽位 |
 | `coexistWithNativeCua` | true | 其他 provider 占用 `computerUse` 时，保留 Better DSH 的识图/观察工具，仅禁用 `computer_*` |
 
 ## GitHub 上传
 
-设置页可以填写仓库、分支、上传内容、触发方式和 GitHub PAT；也可以由 AI 直接调用 `github_upload`，用参数覆盖仓库/分支/内容。上传核心使用 GitHub REST API，不依赖本机安装 git：
+设置页的 GitHub 卡片是通用配置：只保存 GitHub PAT 和触发方式。仓库、分支、上传内容、Release 压缩包路径和标签都必须由 AI 在 `github_upload` 调用中显式填写，工具不再从设置页读取这些上传参数。上传核心使用 GitHub REST API，不依赖本机安装 git：
 
-- `content=source`（默认）：把 `package.json` 的 `files` 白名单中的插件源码同步到分支；
+- `content=source`：把 `package.json` 的 `files` 白名单中的插件源码同步到分支；
 - `content=source+release`：同步源码并创建/更新 Release，上传 `githubReleaseZip`；
 - `content=release`：只上传 Release 压缩包；
 - `trigger=ask`（默认）：AI 在插件改动验证后调用上传工具，但工具会先返回 `confirmationRequired`，确认后才用 `confirm=true` 真正上传；
 - `trigger=auto`：验证后直接上传；`trigger=manual`：只在用户明确要求时上传。
 
-`github_upload` 的 `repository`、`branch`、`content`、`releaseZip`、`releaseTag` 都可选填并覆盖设置。源码上传会更新/新增文件，并清理 `app-operations/` 下本地已不存在的旧文件；`app-operations/KARDS/templates/` 属于本地资源，不上传到公开仓库。PAT 只从设置或 `GITHUB_TOKEN` 环境变量读取，不会出现在工具结果里。
+`github_upload` 的 `repository`、`branch`、`content` 必须由 AI 显式传入；`source+release` / `release` 还必须传 `releaseZip` 和 `releaseTag`。源码上传会更新/新增文件，并清理 `app-operations/` 下本地已不存在的旧文件；`app-operations/KARDS/templates/` 属于本地资源，不上传到公开仓库。PAT 只从设置或 `GITHUB_TOKEN` 环境变量读取，不会出现在工具结果里。
 
 ## 安全
 

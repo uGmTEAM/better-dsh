@@ -47,6 +47,7 @@ import {
   reverseToolInventory,
   verifyDisabledProtect,
 } from './reverse.js'
+import { DISK_FREE_MIN_PERCENT, diskSpaceSnapshot, diskSummary } from './disk.js'
 import { localizeScreen, observeScreen } from './screen-analysis.js'
 import { checkScreenText, watchScreenText } from './screen-monitor.js'
 import {
@@ -270,7 +271,13 @@ On the first attempt to use reverse-engineering capability in a session:
 3. Ask the user to type the confirmation word "反编译" and explicitly accept the risk. Treat this like enabling deletion and deleting a managed session: warning, authorization checkbox, and typed confirmation are all required.
 4. Call reverse_unlock with the project, password, authorized=true, riskAccepted=true, and confirmation="反编译". Never guess a password or call reverse_unlock with made-up confirmations.
 
-If the password is rejected, report the failure without revealing the hash and ask the user again. A successful unlock lasts only for the current session; a new session must unlock again. After unlock, use reverse_info first to identify the file, then reverse_strings or reverse_decompile as needed. The unlock result lists installed tools and their installLinks; if a tool is missing, install it only within the authorized session, using the official link when possible and verifying the download. Prefer read-only analysis; never execute an untrusted sample outside a sandbox, and do not invoke the reverse tools through a shell to bypass this protection.`
+If the password is rejected, report the failure without revealing the hash and ask the user again. A successful unlock lasts only for the current session; a new session must unlock again. After unlock, use reverse_info first to identify the file, then reverse_strings or reverse_decompile as needed. The unlock result lists installed tools and their installLinks. Do not preinstall the whole tool suite: if a needed tool is missing, install only that tool, only within the authorized session, using the official link when possible and verifying the download. Call disk_space before any download or install; if the drive has less than 15% free, ask the user first. Prefer read-only analysis; never execute an untrusted sample outside a sandbox, and do not invoke the reverse tools through a shell to bypass this protection.`
+
+/** Disk-space preflight rule for downloads, installs and large generated files. */
+const DISK_PROMPT = `## Disk-space guard
+Before downloading, installing, building, or generating a large file, call disk_space for the target path. If the target drive has less than ${DISK_FREE_MIN_PERCENT}% free, do not auto-download or auto-build: report the drive, free percentage and planned operation, then ask the user whether to continue. Proceed only after explicit approval. If the free space cannot be determined, ask instead of assuming it is safe. Small edits and small files are exempt from the check.
+
+This applies to agent-initiated downloads and installs, reverse-tool downloads, Bilibili downloads, builds and large generated outputs. Do not preinstall the reverse tool suite: download only the specific tool the current task needs, and check disk space first. bili_download refuses a low-disk target unless the user has approved retrying with allow_low_disk=true.`
 
 /** Prompt section shown to the agent when the optional mail binary is absent. */
 const MAIL_MISSING_PROMPT = `## Mail unavailable
@@ -708,6 +715,20 @@ export function apply(ctx, config) {
 
   const tools = [
     defineTool({
+      name: 'disk_space',
+      description:
+        'Read free disk space before downloads, installs, builds, or large generated files. Returns free percentage per target drive and whether it meets the 15% auto-proceed threshold. Pass path for the target drive; omit path or set all=true to scan all fixed drives.',
+      parameters: {
+        path: { type: 'string', description: 'Target file or directory path; its drive is checked' },
+        all: { type: 'boolean', description: 'Scan all fixed drives instead of one target path' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        const snapshot = await diskSpaceSnapshot({ path: args.path, all: args.all === true })
+        return JSON.stringify({ ...snapshot, summary: diskSummary(snapshot) })
+      },
+    }),
+    defineTool({
       name: 'reverse_unlock',
       description:
         'Unlock the protected reverse-engineering tools for the current session. Requires the user-provided fixed disabled_protect password, explicit developer authorization, risk acknowledgement, and the typed confirmation word 反编译. Never guess the password or echo it. The unlock lasts only for this session.',
@@ -874,28 +895,24 @@ export function apply(ctx, config) {
     defineTool({
       name: 'github_upload',
       description:
-        'Upload the Better DSH plugin source and/or a release zip to GitHub. Repository, branch, content and release fields can override plugin settings. In trigger=ask mode the first call returns confirmationRequired; ask the user, then call again with confirm=true. Never put the GitHub token in chat.',
+        'Upload the Better DSH plugin source and/or a release zip to GitHub. The AI must pass repository, branch and content explicitly; for source+release or release it must also pass releaseZip and releaseTag. Settings only supplies the PAT and trigger. In trigger=ask mode the first call returns confirmationRequired; ask the user, then call again with confirm=true. Never put the GitHub token in chat.',
       parameters: {
-        repository: { type: 'string', description: 'owner/repo or https://github.com/owner/repo; overrides githubRepository' },
-        branch: { type: 'string', description: 'Branch; overrides githubBranch' },
-        content: { type: 'string', description: 'source (default), source+release, or release; overrides githubContent' },
+        repository: { type: 'string', required: true, description: 'owner/repo or https://github.com/owner/repo; required and chosen by the AI' },
+        branch: { type: 'string', required: true, description: 'Target branch; required and chosen by the AI' },
+        content: { type: 'string', required: true, description: 'source, source+release, or release; required and chosen by the AI' },
         message: { type: 'string', description: 'Commit message / release body' },
-        releaseZip: { type: 'string', description: 'Absolute release zip path; overrides githubReleaseZip' },
-        releaseTag: { type: 'string', description: 'Release tag; empty uses v<package version>' },
+        releaseZip: { type: 'string', description: 'Absolute release zip path; required for source+release or release' },
+        releaseTag: { type: 'string', description: 'Release tag; required for source+release or release' },
         confirm: { type: 'boolean', description: 'true after the user approves an ask-trigger upload' },
       },
       output: TEXT_OUTPUT,
       async execute(args) {
         const trigger = String(configValue(config.githubTrigger, 'ask') ?? 'ask')
-        const repository = typeof args.repository === 'string'
-          ? args.repository.trim()
-          : String(configValue(config.githubRepository, '') ?? '').trim()
-        const branch = typeof args.branch === 'string'
-          ? args.branch.trim()
-          : String(configValue(config.githubBranch, '') ?? '').trim()
-        const content = typeof args.content === 'string'
-          ? args.content.trim()
-          : String(configValue(config.githubContent, 'source') ?? 'source')
+        const repository = typeof args.repository === 'string' ? args.repository.trim() : ''
+        const branch = typeof args.branch === 'string' ? args.branch.trim() : ''
+        const content = typeof args.content === 'string' ? args.content.trim() : ''
+        const releaseZip = typeof args.releaseZip === 'string' ? args.releaseZip.trim() : ''
+        const releaseTag = typeof args.releaseTag === 'string' ? args.releaseTag.trim() : ''
         if (trigger === 'ask' && args.confirm !== true) {
           return JSON.stringify({
             ok: false,
@@ -909,8 +926,11 @@ export function apply(ctx, config) {
         if (!['source', 'source+release', 'release'].includes(content)) {
           return JSON.stringify({ ok: false, error: 'content must be source, source+release or release' })
         }
-        if (repository.length === 0) {
-          return JSON.stringify({ ok: false, error: 'GitHub repository is not configured; set githubRepository or pass repository' })
+        if (repository.length === 0 || branch.length === 0) {
+          return JSON.stringify({ ok: false, error: 'repository and branch are required; the AI must pass them explicitly' })
+        }
+        if (content !== 'source' && (releaseZip.length === 0 || releaseTag.length === 0)) {
+          return JSON.stringify({ ok: false, error: 'releaseZip and releaseTag are required for source+release or release uploads' })
         }
         const configuredToken = configValue(config.githubToken, '')
         const token = typeof configuredToken === 'string' && configuredToken.trim().length > 0
@@ -924,12 +944,8 @@ export function apply(ctx, config) {
             branch,
             content,
             message: typeof args.message === 'string' ? args.message : undefined,
-            releaseZip: typeof args.releaseZip === 'string'
-              ? args.releaseZip
-              : String(configValue(config.githubReleaseZip, '') ?? ''),
-            releaseTag: typeof args.releaseTag === 'string'
-              ? args.releaseTag
-              : String(configValue(config.githubReleaseTag, '') ?? ''),
+            releaseZip,
+            releaseTag,
           })
           return JSON.stringify(value)
         } catch (error) {
@@ -1129,15 +1145,23 @@ export function apply(ctx, config) {
     defineTool({
       name: 'bili_download',
       description:
-        'Download one Bilibili video page as DASH streams. Saves video/audio .m4s files and merges them to mp4 when ffmpeg is installed; otherwise returns the separate streams. The first merge needs ffmpeg installed on the machine. Account cookies improve available quality.',
+        'Download one Bilibili video page as DASH streams. Saves video/audio .m4s files and merges them to mp4 when ffmpeg is installed; otherwise returns the separate streams. The first merge needs ffmpeg installed on the machine. Checks the target drive has at least 15% free; below that it refuses until the user approves allow_low_disk=true.',
       parameters: {
         target: { type: 'string', required: true, description: 'BV id, av id, or a bilibili.com video URL' },
         page: { type: 'number', description: 'Video page (分 P), starting at 1 (default 1)' },
         quality: { type: 'string', description: '8k, 4k, 1080p60, 1080p, 720p, 480p or 360p (default 1080p)' },
         output_dir: { type: 'string', description: 'Optional absolute output directory' },
+        allow_low_disk: { type: 'boolean', description: 'true only after the user explicitly approved downloading with less than 15% free space' },
       },
       output: TEXT_OUTPUT,
       async execute(args) {
+        const targetDir = typeof args.output_dir === 'string' && args.output_dir.trim().length > 0
+          ? args.output_dir.trim()
+          : join(homedir(), '.dsh', 'session-sync', 'bilibili', 'downloads')
+        const disk = await diskSpaceSnapshot({ path: targetDir })
+        if (disk.checked[0]?.enough !== true && args.allow_low_disk !== true) {
+          throw new Error(`Low disk space on the target drive: ${diskSummary(disk)}. Call disk_space, ask the user whether to continue, and retry with allow_low_disk=true only after explicit approval.`)
+        }
         return JSON.stringify(await bilibiliDownload(args.target, {
           page: args.page,
           quality: args.quality,
@@ -1279,17 +1303,27 @@ export function apply(ctx, config) {
     }),
     defineTool({
       name: 'mail_read',
-      description: 'Read one mail message by ID, optionally saving attachments and returning raw HTML.',
+      description: 'Read one mail message by ID, optionally saving attachments and returning raw HTML. Saving attachments checks the target drive has at least 15% free; below that it refuses until the user approves allow_low_disk=true.',
       parameters: {
         id: { type: 'string', required: true, description: 'Message ID from mail_list/mail_search' },
         folder: { type: 'string', description: 'Folder the message is in' },
         save_attachments: { type: 'boolean', description: 'Download attachments' },
         attach_dir: { type: 'string', description: 'Attachment directory' },
+        allow_low_disk: { type: 'boolean', description: 'true only after the user explicitly approved saving attachments with less than 15% free space' },
         html: { type: 'boolean', description: 'Include raw HTML' },
         account: { type: 'string', description: 'Account name' },
       },
       output: TEXT_OUTPUT,
       async execute(args) {
+        if (args.save_attachments === true) {
+          const targetDir = typeof args.attach_dir === 'string' && args.attach_dir.trim().length > 0
+            ? args.attach_dir.trim()
+            : homedir()
+          const disk = await diskSpaceSnapshot({ path: targetDir })
+          if (disk.checked[0]?.enough !== true && args.allow_low_disk !== true) {
+            throw new Error(`Low disk space on the attachment target: ${diskSummary(disk)}. Call disk_space, ask the user whether to continue, and retry with allow_low_disk=true only after explicit approval.`)
+          }
+        }
         return mailResultText(await mailRead(PLUGIN_ROOT, args.id, {
           folder: args.folder,
           saveAttachments: args.save_attachments === true,
@@ -1918,6 +1952,14 @@ export function apply(ctx, config) {
     )
     ctx.effect(
       () => promptService.section({
+        name: 'better-dsh.disk-space',
+        order: 77,
+        text: DISK_PROMPT,
+      }),
+      'better-dsh: disk space prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
         name: 'better-dsh.app-operations',
         order: 71,
         text: APP_OPERATIONS_PROMPT(join(PLUGIN_ROOT, 'app-operations')),
@@ -2011,9 +2053,9 @@ export function apply(ctx, config) {
       () => promptService.section({
         name: 'better-dsh.github',
         order: 76,
-        text: `## GitHub upload
+text: `## GitHub upload
 Use the github_upload tool only for the Better DSH plugin source/release, after changes are verified.
-It reads repository, branch, content and trigger from Settings -> Better DSH unless arguments override them.
+Settings -> Better DSH is the general configuration (GitHub PAT and trigger). When uploading, the AI must pass repository, branch and content explicitly in the github_upload call, and releaseZip + releaseTag for release uploads; do not read those values from settings.
 If repository, branch, content, release zip/tag, or authorization is missing or ambiguous, ask the user before uploading; never guess or create a repository.
 If it returns confirmationRequired, ask the user and retry with confirm=true only after explicit approval. When trigger is auto, verified plugin changes may be uploaded without confirmation; when manual, call it only on an explicit user request.
 Never put the GitHub PAT in chat; it is configured in Settings -> Better DSH.`,
