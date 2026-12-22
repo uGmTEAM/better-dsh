@@ -79,7 +79,7 @@ export async function collectSourceFiles(root) {
       if (error?.code !== 'ENOENT') throw error
     }
   }
-  for (const extra of ['.gitignore']) {
+  for (const extra of ['.gitignore', 'package.json']) {
     try {
       const info = await stat(join(root, extra))
       if (info.isFile()) out.add(extra)
