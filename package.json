@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-sync",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "private": true,
   "description": "Better DSH: session zip export/import, startup splash, Bilibili, mail and Windows computer-use tools.",
   "type": "module",
@@ -20,19 +20,24 @@
     "CHANGELOG.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md",
+    "locale/",
     "app-operations/",
     "splash.css",
     "splash.js",
     "zip.js",
     "attachments-archive.js",
     "app-operations.js",
+    "operation-recorder.js",
     "observer-boxes.js",
+    "focus-dsh-ui.ps1",
     "computer-observer.ps1",
     "window-info.ps1",
     "screen-analysis.js",
+    "screen-monitor.js",
     "screen-localize.py",
     "windows-ocr.ps1",
     "undo.js",
+    "github.js",
     "bilibili.js",
     "mail.js",
     "computer.js",
@@ -46,7 +51,7 @@
     "bin/README.md"
   ],
   "engines": {
-    "dsh": ">=0.2.2-rc.5 <0.3.0"
+    "dsh": ">=0.3.0-rc.4 <0.4.0"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "*",
