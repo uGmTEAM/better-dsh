@@ -37,6 +37,16 @@ import {
 import { createUndoManager, UndoError } from './undo.js'
 import { recordAppOperation } from './app-operations.js'
 import { uploadPluginToGitHub } from './github.js'
+import {
+  REVERSE_CONFIRM_WORD,
+  REVERSE_TOOL_LINKS,
+  reverseDecompile,
+  reverseInfo,
+  reverseOpen,
+  reverseStrings,
+  reverseToolInventory,
+  verifyDisabledProtect,
+} from './reverse.js'
 import { localizeScreen, observeScreen } from './screen-analysis.js'
 import { checkScreenText, watchScreenText } from './screen-monitor.js'
 import {
@@ -217,6 +227,50 @@ Each application has a folder in ${dir}/<App>/ (for example QQ/ or a game name).
 - Record effective segments including high-risk ones automatically; that is only recording, so still follow the safety rules for executing external/destructive actions.
 - When learning or playing a game, read app-operations/<game>/notes.md and app-operations/<game>/how-to.md first. If rules are missing or possibly outdated, consult BOTH official rules/documentation and third-party wikis/guides, then cross-check turn structure, resources, board/frontline, combat/retaliation, deck limits and win conditions. Record sources and dates; explicitly mark conflicts or version-dependent rules, and ask the user to confirm before relying on uncertain rules. The official rules site may be unmaintained; use third-party sources as cross-checks, not as infallible truth. Write rules and explanations into notes.md and update after user confirmation.
 - Only record how to operate (steps, preconditions, summaries, pitfalls), never credentials, tokens, chat content, private data or raw screenshots. One folder per app/game: how-to.md for operation steps, notes.md for rules and explanations.`
+
+/** General clarification rule: ask instead of guessing when the request is under-specified. */
+const ASK_WHEN_UNSURE_PROMPT = `## Ask when unsure
+- For any task or question, when any material detail is uncertain—goal, target, repository, branch, file, credential, permission, parameter, scope, meaning, or intended next step—ask the user with ask_user_question before acting. Do not guess.
+- Only skip asking when the request is already complete and unambiguous, or when the user explicitly requested autonomous execution for the stated scope. "Just do it" / "automate" permission is limited to that scope.
+- If automation was explicitly requested, proceed within the authorized scope without step-by-step confirmation, but ask before expanding scope, crossing a permission/privacy boundary, or performing a new destructive or external action.
+- Never ask the user to paste a PAT, password, cookie, or token into chat; point them to Settings or secure storage instead. The one explicit exception is the fixed 'disabled_protect' reverse-engineering unlock password: the user may give that fixed password to the agent for reverse_unlock, but never echo it, repeat it in prose, or include it in a final answer.
+- Before an upload, publish, overwrite, delete, or other external side effect whose exact scope is not explicit, confirm that scope. When a configured ask mode applies, honor it.
+- After the user answers, follow the answer. If the user explicitly delegates the decision, choose the safest sensible default and say what you chose.`
+
+/** Guidance for turning under-specified wishes into an actionable, confirmed request. */
+const WISH_HANDLING_PROMPT = `## Wish handling (许愿)
+A "wish" is when the user has little or no domain knowledge, constraints, or concrete goal and gives only a desired outcome. Treat it as a discovery task, not a fully specified request.
+- First restate the wish in plain language; state what you understood and what is missing. Do not pretend it is fully specified.
+- Before acting, ask the 1-3 highest-value questions and offer plain-language options with a recommended default. Ask about the desired outcome, target/scope, constraints (time, cost, privacy), and acceptance criteria only when blocking.
+- Do not make the user choose technical implementation details they cannot evaluate; translate the tradeoff into outcomes, propose a safe default, explain why in one line, and let them veto.
+- You may do safe read-only inspection first to avoid asking what can already be discovered; never inspect credentials or private data without permission.
+- Start with the smallest reversible step. Before external, destructive, credential, publish, upload, delete, or cost-incurring actions, confirm the scope even if the wish is clear.
+- If the user says "you decide", "just do it", or explicitly requests automation, choose safe defaults, state assumptions, define the scope and stop conditions, and proceed without step-by-step confirmation inside that scope.
+- If the wish is impossible, contradictory, high-risk, or has multiple incompatible outcomes, say so plainly and offer two alternatives instead of guessing.
+- Confirm at meaningful milestones, not every step. If the user changes the wish, re-confirm the changed scope before acting on it.
+- Keep confirmed facts, assumptions, and open questions explicit so later actions stay aligned with the user's wish.`
+
+/** Global-only wish detector; the full standard lives in the Wish preset. */
+const WISH_DETECTION_PROMPT = `## Wish detection
+If the user's request looks like a wish — only a vague desired outcome, little domain knowledge, and no concrete goal or constraints — ask before acting, in the user's language:
+"这听起来像许愿。要我切换到「许愿模式」，还是留在当前模式按许愿标准处理？"
+- If already in Wish mode, skip this question and follow the Wish handling standard.
+- Do not ask this for a clear ordinary coding request. If you are unsure whether it is a wish, ask per the Ask-when-unsure rule.
+- If the user chooses Wish mode, explain how to select it in the mode selector; Wish mode carries the full wish-handling standard.
+- If the user chooses to stay and apply the wish standard, follow: restate the wish; ask 1-3 blocking questions with plain-language options and a recommended default; do not force technical choices; start with the smallest reversible step; confirm external, destructive, credential, publish, upload, delete, or cost-incurring actions; if the user says "you decide" or explicitly requests automation, state assumptions and proceed within scope; if impossible or conflicting, offer two alternatives; confirm at milestones.
+- Once the user chooses a mode/standard, follow that choice for the rest of the task unless they change it.`
+
+/** Protected reverse-engineering workflow; the password itself is never in the prompt. */
+const REVERSE_PROMPT = `## Reverse-engineering protection
+Reverse-engineering tools are available but protected by default. In a session, do not call reverse_info, reverse_strings, reverse_decompile, or reverse_open until the session has been unlocked with reverse_unlock.
+
+On the first attempt to use reverse-engineering capability in a session:
+1. Explain the risk: reverse engineering may violate licenses or law and untrusted binaries can harm the machine. Confirm the target project is **authorized by its developer**; if the user cannot confirm authorization, stop.
+2. Ask the user to provide the fixed disabled_protect password directly to you. Never echo the password, repeat it in prose, or include it in a final answer. Only pass it as the password argument to reverse_unlock.
+3. Ask the user to type the confirmation word "反编译" and explicitly accept the risk. Treat this like enabling deletion and deleting a managed session: warning, authorization checkbox, and typed confirmation are all required.
+4. Call reverse_unlock with the project, password, authorized=true, riskAccepted=true, and confirmation="反编译". Never guess a password or call reverse_unlock with made-up confirmations.
+
+If the password is rejected, report the failure without revealing the hash and ask the user again. A successful unlock lasts only for the current session; a new session must unlock again. After unlock, use reverse_info first to identify the file, then reverse_strings or reverse_decompile as needed. The unlock result lists installed tools and their installLinks; if a tool is missing, install it only within the authorized session, using the official link when possible and verifying the download. Prefer read-only analysis; never execute an untrusted sample outside a sandbox, and do not invoke the reverse tools through a shell to bypass this protection.`
 
 /** Prompt section shown to the agent when the optional mail binary is absent. */
 const MAIL_MISSING_PROMPT = `## Mail unavailable
@@ -636,7 +690,121 @@ export function apply(ctx, config) {
     'session-sync: bilibili auth route',
   )
 
+  /** Per-session reverse-engineering unlock state; cleared by plugin reload. */
+  const reverseUnlocks = new Map()
+  const reverseSessionKey = (exec) => {
+    const session = exec?.agent?.session
+    const id = session?.id ?? session?.header?.id
+    return id === undefined || id === null ? '' : String(id)
+  }
+  const requireReverseUnlock = (exec) => {
+    const key = reverseSessionKey(exec)
+    const entry = key === '' ? undefined : reverseUnlocks.get(key)
+    if (entry === undefined) {
+      throw new Error('Reverse tools are locked in this session. Explain the risk, confirm developer authorization, ask the user for the disabled_protect password, and call reverse_unlock first.')
+    }
+    return entry
+  }
+
   const tools = [
+    defineTool({
+      name: 'reverse_unlock',
+      description:
+        'Unlock the protected reverse-engineering tools for the current session. Requires the user-provided fixed disabled_protect password, explicit developer authorization, risk acknowledgement, and the typed confirmation word 反编译. Never guess the password or echo it. The unlock lasts only for this session.',
+      parameters: {
+        password: { type: 'string', required: true, description: 'The user-provided disabled_protect password; pass directly and never echo it' },
+        project: { type: 'string', required: true, description: 'Target project name or path the user confirmed is developer-authorized' },
+        authorized: { type: 'boolean', required: true, description: 'User confirmed the target is authorized by its developer' },
+        riskAccepted: { type: 'boolean', required: true, description: 'User accepted the legal and safety risks' },
+        confirmation: { type: 'string', required: true, description: 'User typed the confirmation word 反编译' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const sessionKey = reverseSessionKey(exec)
+        if (sessionKey === '') throw new Error('reverse_unlock requires a session')
+        if (args.authorized !== true) throw new Error('Developer authorization was not confirmed; reverse tools remain locked.')
+        if (args.riskAccepted !== true) throw new Error('Risk acknowledgement is missing; reverse tools remain locked.')
+        if (String(args.confirmation ?? '').trim() !== REVERSE_CONFIRM_WORD) {
+          throw new Error(`Type ${REVERSE_CONFIRM_WORD} exactly to confirm; reverse tools remain locked.`)
+        }
+        if (!verifyDisabledProtect(args.password)) {
+          throw new Error('The disabled_protect password is incorrect; reverse tools remain locked.')
+        }
+        const project = String(args.project ?? '').trim()
+        if (project === '') throw new Error('project is required')
+        const alreadyUnlocked = reverseUnlocks.has(sessionKey)
+        const tools = await reverseToolInventory()
+        reverseUnlocks.set(sessionKey, {
+          project,
+          unlockedAt: new Date().toISOString(),
+          tools,
+        })
+        return JSON.stringify({
+          ok: true,
+          unlocked: true,
+          alreadyUnlocked,
+          scope: 'session',
+          project,
+          tools,
+          installLinks: REVERSE_TOOL_LINKS,
+          message: 'Reverse-engineering tools are unlocked for this session only.',
+        })
+      },
+    }),
+    defineTool({
+      name: 'reverse_info',
+      description:
+        'Identify a local binary\'s type, compiler, packer and protections with Detect It Easy (diec), plus built-in read-only PE header and section/entropy inspection when DIE is unavailable. The target must be a file the user confirmed is developer-authorized. Requires reverse_unlock in this session.',
+      parameters: {
+        path: { type: 'string', required: true, description: 'Local file to identify' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        requireReverseUnlock(exec)
+        return JSON.stringify(await reverseInfo(args.path))
+      },
+    }),
+    defineTool({
+      name: 'reverse_strings',
+      description:
+        'Extract printable strings from a local binary with strings.exe. Useful after reverse_info to inspect clues, URLs, names and messages. Requires reverse_unlock in this session.',
+      parameters: {
+        path: { type: 'string', required: true, description: 'Local file to scan' },
+        minLength: { type: 'number', description: 'Minimum string length, default 8, range 4..64' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        requireReverseUnlock(exec)
+        return JSON.stringify(await reverseStrings(args.path, args.minLength))
+      },
+    }),
+    defineTool({
+      name: 'reverse_decompile',
+      description:
+        'Decompile a .NET assembly with ILSpyCmd (or dnSpy.Console when available) and return C# source text. For native binaries use reverse_info and reverse_open (x64dbg). Requires reverse_unlock in this session.',
+      parameters: {
+        path: { type: 'string', required: true, description: 'Local .NET assembly or executable to decompile' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        requireReverseUnlock(exec)
+        return JSON.stringify(await reverseDecompile(args.path))
+      },
+    }),
+    defineTool({
+      name: 'reverse_open',
+      description:
+        'Open a local file in an installed interactive tool: exeinfo (ExeInfo PE), dnspy, x64dbg, x32dbg, ilspy, resourcehacker, or hxd. Requires reverse_unlock in this session. Use computer tools to interact with the GUI.',
+      parameters: {
+        path: { type: 'string', required: true, description: 'Local file to open' },
+        tool: { type: 'string', required: true, description: 'exeinfo, dnspy, x64dbg, x32dbg, ilspy, resourcehacker, or hxd' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        requireReverseUnlock(exec)
+        return JSON.stringify(await reverseOpen(args.tool, args.path))
+      },
+    }),
     defineTool({
       name: 'session_sync_export',
       description:
@@ -1726,6 +1894,30 @@ export function apply(ctx, config) {
   if (promptService !== undefined && promptService !== null && typeof promptService.section === 'function') {
     ctx.effect(
       () => promptService.section({
+        name: 'better-dsh.wish-detection',
+        order: 69,
+        text: WISH_DETECTION_PROMPT,
+      }),
+      'better-dsh: wish detection prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.ask-when-unsure',
+        order: 70,
+        text: ASK_WHEN_UNSURE_PROMPT,
+      }),
+      'better-dsh: ask when unsure prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.reverse-engineering',
+        order: 76,
+        text: REVERSE_PROMPT,
+      }),
+      'better-dsh: reverse engineering prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
         name: 'better-dsh.app-operations',
         order: 71,
         text: APP_OPERATIONS_PROMPT(join(PLUGIN_ROOT, 'app-operations')),
@@ -1822,6 +2014,7 @@ export function apply(ctx, config) {
         text: `## GitHub upload
 Use the github_upload tool only for the Better DSH plugin source/release, after changes are verified.
 It reads repository, branch, content and trigger from Settings -> Better DSH unless arguments override them.
+If repository, branch, content, release zip/tag, or authorization is missing or ambiguous, ask the user before uploading; never guess or create a repository.
 If it returns confirmationRequired, ask the user and retry with confirm=true only after explicit approval. When trigger is auto, verified plugin changes may be uploaded without confirmation; when manual, call it only on an explicit user request.
 Never put the GitHub PAT in chat; it is configured in Settings -> Better DSH.`,
       }),

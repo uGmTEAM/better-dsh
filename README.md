@@ -31,6 +31,30 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - 只记录怎么操作（步骤、前置条件、总结、坑），不记录账号、密码、Token、聊天内容、隐私数据或原始截图；
 - host 通过 `better-dsh.app-operations` 提示词段告知规则；发行包会带上 `app-operations/`。
 
+### Agent 预设：许愿模式（默认）
+
+- 新增内置 preset `wish`（显示名“许愿模式”），并把 profile 的 `agent-preset-registry.default` / `selectedDefault` 设为 `wish`；新会话默认使用它；
+- 许愿模式在 `persona.suffix` 里携带完整的许愿处理规则：先复述愿望，再问 1–3 个阻塞问题，给选项和推荐默认值，不做技术细节审查，先做最小可逆步骤；
+- 其他模式下不会自动按许愿标准执行：`better-dsh.wish-detection` 只负责识别“只有一个模糊愿望”的请求，并询问“切换许愿模式，还是留在当前模式按许愿标准处理？”；
+- 许愿模式沿用 Standard 的完整工具集；当前已经打开的旧会话不会被强制切换，新建会话才应用默认值。
+
+### 反编译工具（默认保护）
+
+- 反编译工具是独立安装的本地工具，默认处于保护状态；不会随插件发行包分发；
+- 一个会话首次调用 `reverse_info` / `reverse_strings` / `reverse_decompile` / `reverse_open` 前，必须先调用 `reverse_unlock`：
+  - 说明法律/许可与安全风险；
+  - 确认目标项目**已获得开发者授权**；
+  - 输入固定 `disabled_protect` 口令（代码里只保存它的 SHA-256 摘要，不保存明文，不在提示词/工具输出中回显）；
+  - 明确接受风险，并输入确认词 `反编译`；
+  - 解锁只对当前会话有效，新会话或插件重载后需要重新验证；
+- `reverse_info`：Detect It Easy（`diec.exe`；未安装时回退到只读 PE 头/节/熵检查）；
+- `reverse_strings`：GNU/Sysinternals `strings.exe`；
+- `reverse_decompile`：ILSpyCmd（`dotnet tool install -g ilspycmd`），或 dnSpy.Console；
+- `reverse_open`：打开 ExeInfo PE、dnSpy、x64dbg/x32dbg、ILSpy、Resource Hacker、HxD 的 GUI；
+- 工具安装位置可用 `DSH_REVERSE_TOOLS` 覆盖，默认 `~/.dsh/tools/reverse`；`reverse_unlock` 会返回当前工具路径和官方安装链接；
+- 推荐基础包：ExeInfo PE、dnSpyEx（dnSpy 维护分支）、ILSpyCmd、Detect It Easy、x64dbg、Resource Hacker、HxD、strings、7-Zip；可选 Ghidra、jadx/apktool、Frida 等；
+- 插件级 gate 只覆盖 `reverse_*` 工具；不要把逆向工具直接塞进 shell 命令来绕过保护。
+
 ### 游戏感知与定位
 
 - `game_observe`：截图后本地算 dHash、模板匹配、OCR，不把图片发给模型；同 hash/同一区域复用上次分析；只有 `include_image` 或不确定时才把图交给 VLM；
