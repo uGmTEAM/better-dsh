@@ -63,6 +63,13 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - 逆向工具不会自动预装，插件启动/加载时不会下载任何逆向工具；只在实际任务需要时按需安装；
 - `better-dsh.disk-space` 提示词段负责约束 Agent 自身的下载/构建行为。
 
+### 窗口可见性与电源动作
+
+- 首次对窗口做坐标操作、启动/恢复窗口或窗口位置变化后，先用 `computer_mouse action=windows` 读取 DWM rect，并与物理屏幕边界比较；任何一边在屏幕外时先移回或调整大小，再点击/输入；
+- 电源动作不得自行改词：Windows `-h` / `/h` 是休眠，`/s` 是关机，`/r` 重启，`/l` 注销；用户说 `shutdown -h` 等有歧义时先问清楚；
+- “完成后自动……”只授权用户点名的那个动作，不允许把休眠替换成关机；执行前要说明确切命令和延迟；
+- `better-dsh.power-actions` 和 `better-dsh.computer` 提示词段分别约束电源动作与窗口坐标检查。
+
 ### 游戏感知与定位
 
 - `game_observe`：截图后本地算 dHash、模板匹配、OCR，不把图片发给模型；同 hash/同一区域复用上次分析；只有 `include_image` 或不确定时才把图交给 VLM；

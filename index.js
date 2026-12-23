@@ -172,6 +172,7 @@ The Better DSH plugin exposes desktop computer-use tools. Use them only when the
 - Call computer_start first (it temporarily replaces the Windows pointer with the Millennium Edition millennium_base.cur while the computer session is active; computer_stop and Ctrl+E restore your normal pointer). Ctrl+E is the user's emergency stop: when it is pressed, tools refuse until you call computer_start again.
 - computer_screenshot returns a PNG path (primary screen by default; use all=true for the whole virtual desktop or x/y/width/height for a region). Read images sparingly: one confirmation per target is enough. After that act from UIA/window geometry and your own confidence; read an image again only after the window moved, focus was interrupted, the target changed, or an action failed. Prefer proceeding over repeated visual checks.
 - computer_mouse: move (smooth slow-fast-slow), click/double_click/right_click, drag, scroll. The input helper automatically waits ~500 ms after moving to the target before clicking/dragging/scrolling and after the action; do not add separate wait steps just for input registration. Also has image-free window actions: windows (list hwnd/title/process/DWM rect/showCmd/DPI), drag_window (standard title bar, keeps new position), ui_tree, ui_verify, ui_click, ui_set_value (UI Automation for native apps). Use windows/drag_window instead of screenshots whenever the target is a window. For native controls use ui_tree to find a candidate, ui_verify once to confirm it with a small crop, then ui_click/ui_set_value; ui_verify returns rectValid=false with a window crop when the UIA rectangle is unusable. DSH/Electron web content is not exposed by UIA, so those still need screenshots or client-side tools.
+- Before the first coordinate input, after launching/restoring a window, or after its position changes, call computer_mouse action=windows and compare each target window's DWM rect with the physical screen bounds (use computer_screenshot all=true if the screen bounds are unknown). If any part of the window is outside the screen, move/resize or restore it into view before clicking or typing; never assume off-screen coordinates are usable. Console and Notepad windows commonly open partly outside the screen.
 - computer_keyboard: type text (via clipboard paste), press one key, or send a hotkey such as ctrl+s.
 - While computer control is active, a low-level mouse hook blocks physical mouse movement/clicks/wheel; injected computer_mouse events still pass. Ctrl+E remains the emergency keyboard stop. Call computer_stop when done or before asking.
 - computer_start automatically starts a new action recording; mouse/keyboard/UIA/wait actions are appended. Use computer_recording_start/stop/status/clear to manage segments, and app_operation_record{use_recording:true} to save the current recording as an application recipe. Do not record passwords/secrets or private chat content.
@@ -237,6 +238,13 @@ const ASK_WHEN_UNSURE_PROMPT = `## Ask when unsure
 - Never ask the user to paste a PAT, password, cookie, or token into chat; point them to Settings or secure storage instead. The one explicit exception is the fixed 'disabled_protect' reverse-engineering unlock password: the user may give that fixed password to the agent for reverse_unlock, but never echo it, repeat it in prose, or include it in a final answer.
 - Before an upload, publish, overwrite, delete, or other external side effect whose exact scope is not explicit, confirm that scope. When a configured ask mode applies, honor it.
 - After the user answers, follow the answer. If the user explicitly delegates the decision, choose the safest sensible default and say what you chose.`
+
+/** Power-operation safeguards; never reinterpret shutdown/hibernate shorthand. */
+const POWER_ACTIONS_PROMPT = `## Power actions and ambiguous commands
+- Never infer or substitute a power action. On Windows, shutdown /h (or -h) means hibernate, /s means shutdown, /r restarts, and /l logs off. A Unix-style "shutdown -h" is not equivalent to Windows shutdown /s.
+- If the user gives an ambiguous power command (for example "shutdown -h" without naming hibernate or shutdown), ask which exact action they mean before running anything.
+- Run or schedule shutdown, hibernate, restart, or logoff only when the user explicitly requested that exact power action. "After finishing" authorizes the named action only, not a different or stronger one; do not guess a verb and do not use /s when the user meant hibernate.
+- Before executing a confirmed power action, state the exact command and delay so the user can correct it.`
 
 /** Guidance for turning under-specified wishes into an actionable, confirmed request. */
 const WISH_HANDLING_PROMPT = `## Wish handling (许愿)
@@ -1957,6 +1965,14 @@ export function apply(ctx, config) {
         text: DISK_PROMPT,
       }),
       'better-dsh: disk space prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.power-actions',
+        order: 78,
+        text: POWER_ACTIONS_PROMPT,
+      }),
+      'better-dsh: power actions prompt',
     )
     ctx.effect(
       () => promptService.section({
