@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-sync",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "private": true,
   "description": "Better DSH: session zip export/import, startup splash, Bilibili, mail and Windows computer-use tools.",
   "type": "module",
@@ -56,16 +56,24 @@
     "dsh": ">=0.3.0-rc.4 <0.4.0"
   },
   "peerDependencies": {
-    "@deepseek-ai/schemastery": "*",
     "@deepseek-ai/dsh-session": "*",
     "@deepseek-ai/dsh-session-persistence": "*",
-    "@deepseek-ai/dsh-tools": "*"
+    "@deepseek-ai/dsh-tools": "*",
+    "@deepseek-ai/schemastery": "*"
   },
   "peerDependenciesMeta": {
-    "@deepseek-ai/schemastery": { "optional": true },
-    "@deepseek-ai/dsh-session": { "optional": true },
-    "@deepseek-ai/dsh-session-persistence": { "optional": true },
-    "@deepseek-ai/dsh-tools": { "optional": true }
+    "@deepseek-ai/schemastery": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-session-persistence": {
+      "optional": true
+    },
+    "@deepseek-ai/dsh-tools": {
+      "optional": true
+    }
   },
   "dsh": {
     "bundle": {
@@ -84,5 +92,8 @@
         "@deepseek-ai/dsh-client-ui-context-menu"
       ]
     }
+  },
+  "dependencies": {
+    "@re3lab/bili-api": "^2.13.2"
   }
 }

@@ -71,6 +71,14 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - “完成后自动……”只授权用户点名的那个动作，不允许把休眠替换成关机；执行前要说明确切命令和延迟；
 - `better-dsh.power-actions` 和 `better-dsh.computer` 提示词段分别约束电源动作与窗口坐标检查。
 
+### 自主任务合同与待办
+
+- 只有用户明确要求自主操作/全自动或存在活跃目标时才进入自主模式；开始前先形成合同（目标、对象/账号、允许/禁止动作、触发与频率、预算、停止条件、汇报、越界策略），并让用户确认“这是一个自主任务”；
+- 合同确认后按级别 4 自动执行，不再逐封/逐步询问；规则缺失时先用最保守可逆默认并报告，完全无法决定时调用 `autonomy_defer` 挂起，继续其他工作，等会话被用户唤起时用 `autonomy_pending` 取回并询问；
+- 设置页 `autonomyOutOfContract`：`low-risk`（默认，允许低风险可逆越界）/`allow`（完全允许越界）/`forbid`（禁止越界）；`autonomy_status` 在任务开始前读取；
+- 手动、定时、轮询、事件四种触发都需要独立要求和合同，不能凭一句话创建无限后台循环；
+- 待办队列是**会话内**的（不跨会话），QQ 红点自动回复先作为待办，不立即执行。
+
 ### 游戏感知与定位
 
 - `game_observe`：截图后本地算 dHash、模板匹配、OCR，不把图片发给模型；同 hash/同一区域复用上次分析；只有 `include_image` 或不确定时才把图交给 VLM；
@@ -124,7 +132,7 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - `bili_video`、`bili_search`、`bili_popular`、`bili_comments`、`bili_danmaku`、`bili_cover`、`bili_live`；
 - 账号：`bili_login` / `bili_logout` / `bili_whoami`，也可在设置里用账号密码登录；
 - 字幕、DASH 下载（需要 ffmpeg 合并时提示）、发送评论/弹幕；
-- 未实现视频上传。
+- `bili_upload`：上传并提交单个本地视频（需要已登录的 B 站账号、已确认的自主合同/明确请求及标题、分区、标签）；默认 `visibility=private`，公开上传需合同授权；返回值核验 bvid。上传依赖 npm 包 `@re3lab/bili-api`（GPL，见 `THIRD_PARTY_NOTICES.md`）。
 
 ### 邮件工具
 

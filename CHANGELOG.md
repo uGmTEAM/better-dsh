@@ -1,3 +1,13 @@
+## 1.2.5 - 2026-12-23
+
+### Added
+
+- Autonomous task contract: confirm objective, targets/accounts, allowed/forbidden actions, trigger/frequency, budgets, stop conditions, reporting and out-of-contract policy before starting. After confirmation execute at level 4 without per-step questions.
+- `autonomy_status` reads the out-of-contract setting; settings UI adds `autonomyOutOfContract` with `low-risk` default, `allow`, and `forbid`.
+- Session-only deferred backlog tools: `autonomy_defer`, `autonomy_pending`, `autonomy_resolve`. Completely undecidable work is parked, other work continues, and pending questions are asked when the session wakes.
+- Bilibili upload: `bili_upload` using `@re3lab/bili-api` (GPL dependency), logged-in account required, private by default, verifies returned bvid; no live upload was performed because no account is logged in.
+- All trigger types (manual, scheduled, polling, event) require their own explicit requirements/contract. Bilibili/website and GUI long-flow rules added; autonomous user actions allowed within contract.
+- QQ red-dot autonomous reply is explicitly deferred to the session backlog.
 ## 1.2.4 - 2026-12-23
 
 ### Added
@@ -32,8 +42,8 @@
 
 ### Added
 
-- Built-in agent preset `wish` (闁荤姳绀侀幉锟犲礉閻熸嫈鐔煎灳瀹曞洨顢?, set as the default for new sessions. It carries the full wish-handling standard in its persona suffix. Other presets only run a lightweight wish detector that asks whether to switch mode or apply the wish standard.
-- Protected reverse-engineering tools: `reverse_unlock`, `reverse_info`, `reverse_strings`, `reverse_decompile`, and `reverse_open`. A session unlocks once after the user provides the fixed disabled_protect password, confirms developer authorization, accepts the risk, and types 闂佸憡鐟ョ粔鍓佹椤忓棙瀚? The plugin stores only the SHA-256 digest of the fixed password.
+- Built-in agent preset `wish` (闂佽崵濮崇粈渚€骞夐敓鐘茬闁荤喐瀚堥悢鐓庣伋鐎规洖娲ㄩ、?, set as the default for new sessions. It carries the full wish-handling standard in its persona suffix. Other presets only run a lightweight wish detector that asks whether to switch mode or apply the wish standard.
+- Protected reverse-engineering tools: `reverse_unlock`, `reverse_info`, `reverse_strings`, `reverse_decompile`, and `reverse_open`. A session unlocks once after the user provides the fixed disabled_protect password, confirms developer authorization, accepts the risk, and types 闂備礁鎲￠悷銉х矓閸撲焦顫曟い蹇撴鐎? The plugin stores only the SHA-256 digest of the fixed password.
 - `reverse_info` includes Detect It Easy when available and a built-in read-only PE header/section/entropy fallback; `reverse_decompile` uses ILSpyCmd (or dnSpy.Console); `reverse_open` targets ExeInfo PE, dnSpy, x64dbg/x32dbg, ILSpy, Resource Hacker, and HxD when installed.
 - Reverse-tool install hints and per-session unlock state; tools are installed outside the plugin under `~/.dsh/tools/reverse` (override with `DSH_REVERSE_TOOLS`).
 
@@ -64,7 +74,7 @@
 - Desktop observer boxes (`observer_box_add/remove/list/clear`, `observer_observe`): click-through topmost overlay, AI-set name at top-left, multi-box, TTL, optional template relocalization, fixed mode (`auto_relocate:false`), crop/state observation; screenshots hide the overlay.
 - Window-relative observer anchors: `observer_box_add` accepts a `window` anchor (hwnd or process/title fallback, DWM-frame or client-area space); window moves follow Win32 geometry with no screenshot, `observer_observe{mode:"position"}` reports coordinates without an image, and resize uses template vision (`resize:"vision"`) or optional ratio/fixed behavior. Minimized windows hide their boxes. Full observer toolchain is injected into the session prompt.
 - Card-game guidance and masked templates: templates accept `maskPath` (white = visible, black = ignored) for partially occluded cards; observer boxes carry masks for relocalization. The prompt defines a card fallback chain (rank/suit/cost/frame -> art template -> name OCR -> slot/deck context) and requires candidates/asking instead of guessing when a card has no name or is covered.
-- Turn undo: a pre-turn workspace snapshot and a "闂備線鈧稑瀚庨柛濠冩礀鐓ら柡宥庡幖鐎氬銇勯幒鎴濇殶闁? button beside the latest user message copy action. It restores files, then opens a fork before that message; the original session is kept. Only the latest turn is retained.
+- Turn undo: a pre-turn workspace snapshot and a "闂傚倷绶氶埀顒佺☉鐎氬酣鏌涙繝鍐╃閻撱倝鏌″搴″箹閻庢艾顦伴妵鍕箳閹存繃娈堕梺? button beside the latest user message copy action. It restores files, then opens a fork before that message; the original session is kept. Only the latest turn is retained.
 - Whole-shell warm yellow identity-gate palette via `theme.overrideTokens`, with light and dark variants.
 - Export now carries referenced image attachments under `attachments/` plus an `attachments` manifest in `session.json`.
 - Import restores attachment objects into the local store and rewrites image references to the new refs.

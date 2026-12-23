@@ -34,3 +34,10 @@
 ## Former animation dependency
 
 `ba-click-fx` was evaluated during development and has been removed. No `ba-click-fx` code or assets are part of this release.
+
+## @re3lab/bili-api
+
+- Source: https://www.npmjs.com/package/@re3lab/bili-api / https://github.com/renmu123/biliAPI
+- Version: 2.13.2
+- License: GPL
+- Used at runtime for Bilibili video upload (bili_upload). It is a normal npm dependency, not vendored into the plugin source archive; install it with the plugin's dependencies. Review GPL obligations before redistributing the combined work.

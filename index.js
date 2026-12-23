@@ -71,6 +71,7 @@ import {
   sendComment as bilibiliSendComment,
   sendDanmaku as bilibiliSendDanmaku,
   subtitleList as bilibiliSubtitles,
+  uploadVideo as bilibiliUploadVideo,
   whoami as bilibiliWhoami,
 } from './bilibili.js'
 import {
@@ -155,7 +156,8 @@ The Better DSH plugin adds Bilibili tools. Use them when the user shares a Bilib
 - Account: bili_login (SESSDATA + bili_jct; or the user signs in at Settings → Better DSH → Bilibili account with their Bilibili account name and password), bili_whoami, bili_logout, bili_subtitles (list or download by lang), bili_download (DASH video/audio; merges with ffmpeg when available), bili_send_comment, bili_send_danmaku.
 - Download tools return absolute paths; report them and whether the streams were merged (mergeError means ffmpeg was unavailable).
 - Merging the downloaded streams needs ffmpeg installed on this machine. On a machine without ffmpeg the first merge attempt returns mergeError and leaves the separate .m4s files; tell the user to install ffmpeg if they expect a single .mp4.
-- Uploading videos is not implemented. Respect Bilibili's terms and copyright; do not use these tools for bulk scraping or automation.`
+- bili_upload uploads and submits one local video. It requires a logged-in Bilibili account, a confirmed autonomous-task contract (or an explicit user request), and clear title, partition tid, tags, and visibility. It defaults to private (visibility="private"); use public only when the contract authorizes publishing. Verify the returned bvid and report the upload; never use it for unauthorized, bulk, or spam content.
+- Respect Bilibili's terms and copyright; do not use these tools for bulk scraping, spam, or automation beyond the user's authorized scope.`
 
 /** Prompt section for the mail tools (configuration is agent-only, no settings form). */
 const MAIL_PROMPT = `## Mail tools
@@ -251,12 +253,17 @@ const POWER_ACTIONS_PROMPT = `## Power actions and explicit flags
 - If execution timing is explicit ("after finishing"), the timing does not change the named action; after finishing, run exactly that action. State the exact command and delay before executing so the user can correct it.
 - Run or schedule a power action only when the user explicitly requested it; an explicit flag satisfies that requirement. If the user only asked a question about a power command, do not execute it.`
 
-/** General autonomy boundary used by autonomous tasks and the self-service workflow. */
-const AUTONOMY_PROMPT = `## Autonomous operation
+/** Autonomy contract and execution rules for autonomous tasks. */
+const AUTONOMY_PROMPT = `## Autonomous operation and contract
 - Treat autonomy as granted only when the user explicitly asks for autonomous operation ("自主操作", "全自动", "you decide", a standing goal, or an active autonomous goal). A single request is not blanket autonomy.
-- Within that explicit scope, carry out routine steps without step-by-step confirmation. After a usable mailbox is confirmed, this includes reading, searching, organizing, marking, and sending or replying to messages the task clearly requires. Prefer availability/read-only steps before sending.
-- Ask before acting when the recipient, content, account, target, permission, or scope is ambiguous; when an action would expand scope; when crossing a privacy, credential, or destructive boundary; or when the decision belongs to the user. Never invent an address, credential, or intent.
-- Prefer reversible or read-only steps first, verify tool results before claiming success, and report what was actually done. A failed tool call is not a completed action.`
+- Before starting, prepare a concise contract and ask the user once to confirm it is an autonomous task: objective/success; target accounts/sites/repos/files; allowed and forbidden actions; trigger and frequency (manual, scheduled, polling, event); budgets (time, tokens, action counts, disk, retries); stop conditions; reporting; and the out-of-contract policy from autonomy_status. Do not start until the user confirms.
+- Every trigger type, including scheduled, polling, and event-driven work, needs its own explicit requirements/contract. Never create a background, scheduled, or event task without an explicit user requirement. A one-off request does not authorize an endless loop.
+- After confirmation, execute fully autonomously inside the contract: no per-step or per-message confirmation, and no re-asking of routine decisions. This includes mail after a usable mailbox is confirmed, Bilibili/website operations, GUI long-flows, and code tasks when authorized. Code work is deferred for now unless separately requested.
+- Bilibili/website operations: after login and contract, monitoring/search/read/comment/danmaku/reply/form/upload actions may run within the contract's sites and accounts, respecting rate limits and terms. Never bypass CAPTCHA, login, or access controls and never run bulk/spam operations. Bilibili upload uses bili_upload and defaults to private.
+- GUI long-flow: define checkpoints and step/time budgets, stop on unexpected login, CAPTCHA, payment, deletion, or destructive dialogs and report; apply the window-visibility check before coordinate input.
+- Read the current out-of-contract policy with autonomy_status before starting. Forbid: do nothing outside the contract. Low-risk: only low-risk reversible actions outside it. Allow: the user has permitted broader autonomous judgment; still never invent credentials or bypass access controls, CAPTCHA, login, or law.
+- If a contract rule is missing or ambiguous, choose the most conservative reversible default and report the assumption. If no reasonable default exists, call autonomy_defer with the title, details, and question, continue other work rather than blocking, and ask the pending question when the session wakes on the user's next message.
+- Prefer read-only/reversible steps, verify tool results before claiming success, and report what was actually done. A failed tool call is not a completed action.`
 
 /** Guidance for turning under-specified wishes into an actionable, confirmed request. */
 const WISH_HANDLING_PROMPT = `## Wish handling (许愿)
@@ -406,6 +413,11 @@ export const Config = z.object({
     .default(true)
     .volatile()
     .description('Bring the DeepSeek Harness window to the foreground whenever the agent asks the user a question.'),
+  autonomyOutOfContract: z
+    .string()
+    .default('low-risk')
+    .volatile()
+    .description('Autonomous-task out-of-contract policy: forbid, low-risk (default), or allow.'),
   githubRepository: z
     .string()
     .default('')
@@ -733,6 +745,19 @@ export function apply(ctx, config) {
     return entry
   }
 
+  /** Session-scoped deferred decisions; deliberately not shared across sessions. */
+  const autonomyBacklogs = new Map()
+  const autonomyForSession = (exec) => {
+    const key = reverseSessionKey(exec)
+    if (key === '') throw new Error('autonomy tools require a session')
+    let items = autonomyBacklogs.get(key)
+    if (items === undefined) {
+      items = []
+      autonomyBacklogs.set(key, items)
+    }
+    return items
+  }
+
   const tools = [
     defineTool({
       name: 'disk_space',
@@ -746,6 +771,77 @@ export function apply(ctx, config) {
       async execute(args) {
         const snapshot = await diskSpaceSnapshot({ path: args.path, all: args.all === true })
         return JSON.stringify({ ...snapshot, summary: diskSummary(snapshot) })
+      },
+    }),
+    defineTool({
+      name: 'autonomy_status',
+      description:
+        'Read the current autonomous out-of-contract policy from Better DSH settings: forbid, low-risk, or allow. Call this before confirming an autonomous-task contract.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute() {
+        const outOfContract = String(configValue(config.autonomyOutOfContract, 'low-risk') ?? 'low-risk')
+        return JSON.stringify({
+          ok: true,
+          outOfContract,
+          meanings: {
+            forbid: 'No action outside the confirmed contract; defer.',
+            'low-risk': 'Only low-risk, reversible actions outside the contract; defer high-risk actions.',
+            allow: 'Broader autonomous judgment is allowed outside the contract; still no credential invention or access-control bypass.',
+          },
+        })
+      },
+    }),
+    defineTool({
+      name: 'autonomy_defer',
+      description:
+        'Defer a decision or task that cannot be resolved inside the current autonomous contract. Store it in the CURRENT session only, continue other work if possible, and ask it when the session wakes. Never use this to avoid a clearly required action.',
+      parameters: {
+        title: { type: 'string', required: true, description: 'Short deferred item title' },
+        details: { type: 'string', description: 'Context and what was tried' },
+        question: { type: 'string', description: 'Question to ask the user when the session wakes' },
+        reason: { type: 'string', description: 'Why it was deferred' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const items = autonomyForSession(exec)
+        const item = {
+          id: randomUUID(),
+          title: String(args.title ?? '').trim(),
+          details: String(args.details ?? '').trim(),
+          question: String(args.question ?? '').trim(),
+          reason: String(args.reason ?? '').trim(),
+          createdAt: new Date().toISOString(),
+        }
+        if (item.title === '') throw new Error('title is required')
+        items.push(item)
+        return JSON.stringify({ ok: true, deferred: item, pending: items.length })
+      },
+    }),
+    defineTool({
+      name: 'autonomy_pending',
+      description: 'List deferred autonomy items in the CURRENT session. Call this when the session wakes to ask pending questions.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const items = autonomyForSession(exec)
+        return JSON.stringify({ ok: true, pending: items })
+      },
+    }),
+    defineTool({
+      name: 'autonomy_resolve',
+      description: 'Remove a resolved deferred autonomy item from the CURRENT session.',
+      parameters: {
+        id: { type: 'string', required: true, description: 'Deferred item id from autonomy_pending/autonomy_defer' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const items = autonomyForSession(exec)
+        const id = String(args.id ?? '').trim()
+        const index = items.findIndex(item => item.id === id)
+        if (index < 0) throw new Error('deferred item not found')
+        const [removed] = items.splice(index, 1)
+        return JSON.stringify({ ok: true, resolved: removed, pending: items.length })
       },
     }),
     defineTool({
@@ -1186,6 +1282,41 @@ export function apply(ctx, config) {
           page: args.page,
           quality: args.quality,
           outputDir: args.output_dir,
+        }))
+      },
+    }),
+    defineTool({
+      name: 'bili_upload',
+      description:
+        'Upload one local video file to Bilibili and submit it. Requires a logged-in Bilibili account and an explicitly confirmed autonomous contract (or explicit user request); this is a public/external publish action. Default visibility is private (is_only_self=1); pass visibility="public" only when authorized. Bilibili publish behavior may change; verify the returned bvid. No account credentials are printed.',
+      parameters: {
+        file: { type: 'string', required: true, description: 'Absolute local video file path' },
+        title: { type: 'string', required: true, description: 'Video title' },
+        tid: { type: 'number', required: true, description: 'Positive Bilibili partition id (see Bilibili upload page)' },
+        tag: { type: 'string', required: true, description: 'Comma-separated tags, up to 12' },
+        desc: { type: 'string', description: 'Description' },
+        cover: { type: 'string', description: 'Optional cover image path or URL' },
+        copyright: { type: 'number', description: '1 original (default), 2 repost' },
+        source: { type: 'string', description: 'Source URL/name required when copyright is 2' },
+        visibility: { type: 'string', description: 'private (default) or public' },
+        no_reprint: { type: 'number', description: '0 allow reprint, 1 forbid reprint' },
+        dynamic: { type: 'string', description: 'Optional dynamic/feed text' },
+        dtime: { type: 'number', description: 'Optional scheduled publish Unix timestamp' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args) {
+        return JSON.stringify(await bilibiliUploadVideo(args.file, {
+          title: args.title,
+          tid: args.tid,
+          tag: args.tag,
+          desc: args.desc,
+          cover: args.cover,
+          copyright: args.copyright,
+          source: args.source,
+          visibility: args.visibility,
+          no_reprint: args.no_reprint,
+          dynamic: args.dynamic,
+          dtime: args.dtime,
         }))
       },
     }),
@@ -2697,6 +2828,7 @@ function settingsSnapshot(config) {
     computerEnabled: configValue(config.computerEnabled, true) !== false,
     coexistWithNativeCua: configValue(config.coexistWithNativeCua, true) !== false,
     focusUiOnQuestion: configValue(config.focusUiOnQuestion, true) !== false,
+    autonomyOutOfContract: String(configValue(config.autonomyOutOfContract, 'low-risk') ?? 'low-risk'),
     uiStyleEnabled: configValue(config.uiStyleEnabled, true) !== false,
     startupSplashEnabled: configValue(config.startupSplashEnabled, true) !== false,
     githubRepository: String(configValue(config.githubRepository, '') ?? ''),
@@ -2984,6 +3116,13 @@ async function saveSettings(ctx, config, patch) {
   }
   if (patch !== null && typeof patch === 'object' && typeof patch.deletionEnabled === 'boolean') {
     change.deletionEnabled = patch.deletionEnabled
+  }
+  if (patch !== null && typeof patch === 'object' && typeof patch.autonomyOutOfContract === 'string') {
+    const value = patch.autonomyOutOfContract.trim()
+    if (!['forbid', 'low-risk', 'allow'].includes(value)) {
+      throw new SessionSyncError('bad-request', 'autonomyOutOfContract must be forbid, low-risk or allow', 400)
+    }
+    change.autonomyOutOfContract = value
   }
   if (patch !== null && typeof patch === 'object') {
     for (const key of ['githubRepository', 'githubBranch', 'githubReleaseTag']) {

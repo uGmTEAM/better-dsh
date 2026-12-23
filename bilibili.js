@@ -9,7 +9,7 @@
 import { constants, createHash, publicEncrypt, randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { createWriteStream } from 'node:fs'
-import { chmod, mkdir, readFile, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -682,4 +682,72 @@ export async function sendDanmaku(target, message, atSeconds = 0, options = {}) 
   const body = await response.json()
   if (body?.code !== 0) throw new Error(`B 站接口错误 ${body?.code}: ${body?.message ?? ''}`)
   return { ok: true, bvid: video.bvid, cid: info.cid, message: text, dmid: body.data?.dmid ?? null }
+}
+
+/**
+ * Upload one local video file to Bilibili and submit it.
+ *
+ * The account must already be logged in through bili_login/Settings. The
+ * library is loaded lazily so a missing optional installation never blocks
+ * other Bilibili tools.
+ */
+export async function uploadVideo(filePath, options = {}) {
+  const rawPath = typeof filePath === 'string' ? filePath.trim() : ''
+  if (rawPath.length === 0) throw new Error('file is required')
+  const info = await stat(rawPath)
+  if (!info.isFile()) throw new Error('file must be a regular local file')
+
+  const auth = await loadAuth()
+  if (auth === null || auth === undefined || !auth.sessdata || !auth.biliJct) {
+    throw new Error('Bilibili account not logged in; use bili_login or log in in Settings first')
+  }
+  const uid = Number(auth.mid ?? auth.dedeUserId ?? 0)
+  if (!Number.isFinite(uid) || uid <= 0) {
+    throw new Error('Bilibili account uid is unavailable; log in again with bili_login')
+  }
+
+  const title = String(options.title ?? '').trim()
+  const tag = String(options.tag ?? '').trim()
+  const tid = Number(options.tid)
+  if (title.length === 0) throw new Error('title is required')
+  if (!Number.isInteger(tid) || tid <= 0) throw new Error('tid must be a positive partition id')
+  if (tag.length === 0) throw new Error('tag is required')
+
+  const media = {
+    title,
+    tid,
+    tag,
+    desc: String(options.desc ?? ''),
+    copyright: options.copyright === 2 ? 2 : 1,
+    is_only_self: options.visibility === 'public' ? 0 : 1,
+  }
+  if (media.copyright === 2) {
+    media.source = String(options.source ?? '').trim()
+    if (media.source.length === 0) throw new Error('source is required when copyright is 2')
+  }
+  if (typeof options.cover === 'string' && options.cover.trim().length > 0) media.cover = options.cover.trim()
+  if (typeof options.no_reprint === 'number') media.no_reprint = options.no_reprint === 1 ? 1 : 0
+  if (typeof options.dynamic === 'string') media.dynamic = options.dynamic
+  if (typeof options.dtime === 'number' && Number.isFinite(options.dtime)) media.dtime = options.dtime
+
+  const { Client } = await import('@re3lab/bili-api')
+  const client = new Client()
+  await client.setAuth({
+    SESSDATA: auth.sessdata,
+    bili_jct: auth.biliJct,
+    DedeUserID: auth.dedeUserId ?? uid,
+    ...(auth.buvid3 ? { buvid3: auth.buvid3 } : {}),
+  }, uid)
+  const result = await client.platform.onAddMedia([rawPath], media, { uploader: 'web', submit: 'web' })
+  return {
+    ok: true,
+    file: rawPath,
+    title,
+    tid,
+    tag,
+    visibility: options.visibility === 'public' ? 'public' : 'private',
+    aid: result?.aid ?? null,
+    bvid: result?.bvid ?? null,
+    raw: result,
+  }
 }
