@@ -162,7 +162,10 @@ const MAIL_PROMPT = `## Mail tools
 The Better DSH plugin bundles a mail CLI (IMAP/SMTP, Gmail API, Microsoft Graph) exposed as mail_* tools. There is no mail form in Settings; configure it with tools.
 - Setup: call mail_config with accounts, for example { "defaultAccount": "main", "accounts": { "main": { "email": "...", "password": "app-password-or-auth-code", "provider": "auto" } } }. provider is auto | imap | gmail | graph; IMAP/SMTP can be left for auto-detection or set with host/port/tls and smtpHost/smtpPort/smtpTls. OAuth accounts also accept clientId, clientSecret, tenant, scopes.
 - After configuring, run mail_doctor (optionally connect=true) and mail_accounts. Then use mail_folders, mail_list (filter by folder/unread/from/subject/since/text/body), mail_search, mail_read (save_attachments), mail_mark, mail_log.
-- mail_send sends mail and can attach files; only send when the user explicitly asks. Never echo passwords or client secrets.
+- If mail_accounts reports no account or mail_doctor cannot authenticate, say there is no usable mailbox, do not claim to have read or sent anything, and ask the user to configure it. Never echo credentials or ask for them in prose; point to the mail configuration/secure channel.
+- Once mail_accounts or a successful mail_doctor shows a usable mailbox, the agent may use that mailbox autonomously within an explicitly authorized autonomous task or active goal: read, search, organize, mark, and send/reply/forward messages that the task clearly requires, without asking for per-message confirmation. In an ordinary non-autonomous request, do not send outside the explicitly requested scope.
+- Before sending or forwarding, verify the account, recipient(s), subject, body, and attachments. If the recipient, content, account, or scope is ambiguous, ask first; never invent an address or send bulk/unsolicited mail. For autonomous mail work, prefer checking availability and reading/searching before sending, and report exactly what was done.
+- mail_send sends mail and can attach files; mail_cli is the advanced escape hatch, including watch for explicitly requested mailbox monitoring. Never echo passwords or client secrets.
 - mail_cli is the advanced escape hatch: use it for reply/forward/watch and OAuth, e.g. args ["auth","login","--manual","--account","main"]. OAuth needs a browser or a callback URL pasted by the user; relay the URL/instructions instead of guessing.
 - If mail_config or mail_doctor reports an auth error, ask the user for an app password/authorization code (QQ/163 need an auth code, not the login password) or have them complete the OAuth flow.`
 
@@ -247,6 +250,13 @@ const POWER_ACTIONS_PROMPT = `## Power actions and explicit flags
 - Never substitute a different action: never use /s when the user said -h, and never use /s as a "stronger" interpretation of hibernate.
 - If execution timing is explicit ("after finishing"), the timing does not change the named action; after finishing, run exactly that action. State the exact command and delay before executing so the user can correct it.
 - Run or schedule a power action only when the user explicitly requested it; an explicit flag satisfies that requirement. If the user only asked a question about a power command, do not execute it.`
+
+/** General autonomy boundary used by autonomous tasks and the self-service workflow. */
+const AUTONOMY_PROMPT = `## Autonomous operation
+- Treat autonomy as granted only when the user explicitly asks for autonomous operation ("自主操作", "全自动", "you decide", a standing goal, or an active autonomous goal). A single request is not blanket autonomy.
+- Within that explicit scope, carry out routine steps without step-by-step confirmation. After a usable mailbox is confirmed, this includes reading, searching, organizing, marking, and sending or replying to messages the task clearly requires. Prefer availability/read-only steps before sending.
+- Ask before acting when the recipient, content, account, target, permission, or scope is ambiguous; when an action would expand scope; when crossing a privacy, credential, or destructive boundary; or when the decision belongs to the user. Never invent an address, credential, or intent.
+- Prefer reversible or read-only steps first, verify tool results before claiming success, and report what was actually done. A failed tool call is not a completed action.`
 
 /** Guidance for turning under-specified wishes into an actionable, confirmed request. */
 const WISH_HANDLING_PROMPT = `## Wish handling (许愿)
@@ -1345,7 +1355,7 @@ export function apply(ctx, config) {
     }),
     defineTool({
       name: 'mail_send',
-      description: 'Send a mail message. Only use when the user explicitly asks to send. Supports cc/bcc and file attachments.',
+      description: 'Send a mail message when the user explicitly asks, or within an explicitly authorized autonomous task whose recipient, content, and scope are clear. Ask first if any of those are ambiguous. Supports cc/bcc and file attachments.',
       parameters: {
         to: { type: 'string', required: true, description: 'Recipient address(es), comma-separated' },
         subject: { type: 'string', description: 'Subject' },
@@ -1975,6 +1985,14 @@ export function apply(ctx, config) {
         text: POWER_ACTIONS_PROMPT,
       }),
       'better-dsh: power actions prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.autonomy',
+        order: 79,
+        text: AUTONOMY_PROMPT,
+      }),
+      'better-dsh: autonomy prompt',
     )
     ctx.effect(
       () => promptService.section({

@@ -134,6 +134,9 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - `mail_folders` / `mail_list` / `mail_search` / `mail_read` / `mail_send` / `mail_mark` / `mail_log`；
 - `mail_cli` 透传 reply/forward/watch/auth 等高级命令；
 - 支持 IMAP/SMTP 自动识别、Gmail API、Microsoft Graph；OAuth 需要浏览器或手动回调。
+- `mail_accounts` 或成功的 `mail_doctor` 确认邮箱可用后，在用户明确授权的自主任务/目标内，Agent 可以自主读取、搜索、整理、标记并按任务需要回复/发送邮件，不要求每封邮件重新确认；
+- 普通非自主请求只在明确范围内发送；收件人、正文、账号或范围不明确时先问，不能编造地址、凭据或意图；自主任务中优先查询/只读，发送前核对并如实报告；
+- 通用自主规则由 `better-dsh.autonomy` 提示词段提供：只在明确授权时连续执行，越界、权限/隐私边界或目标不明确时询问。
 
 ### 计算机控制（Windows）
 
