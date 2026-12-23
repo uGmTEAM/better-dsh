@@ -1,3 +1,9 @@
+## 1.2.3 - 2026-12-23
+
+### Changed
+
+- Corrected the ambiguity rule: an explicit flag is not ambiguous. `shutdown -h` unambiguously requests hibernate; never ask shutdown-vs-hibernate again and never substitute `/s`. Ask only when the request omits the action, conflicts with itself, or leaves the target unclear.
+- Added the same disambiguation distinction to the general Ask-when-unsure prompt.
 ## 1.2.2 - 2026-12-23
 
 ### Added
@@ -19,14 +25,14 @@
 
 ### Added
 
-- Built-in agent preset `wish` (鐠佸憡鍔瑰Ο鈥崇础), set as the default for new sessions. It carries the full wish-handling standard in its persona suffix. Other presets only run a lightweight wish detector that asks whether to switch mode or apply the wish standard.
-- Protected reverse-engineering tools: `reverse_unlock`, `reverse_info`, `reverse_strings`, `reverse_decompile`, and `reverse_open`. A session unlocks once after the user provides the fixed disabled_protect password, confirms developer authorization, accepts the risk, and types 閸欏秶绱拠? The plugin stores only the SHA-256 digest of the fixed password.
+- Built-in agent preset `wish` (閻犱礁鎲￠崝鐟拔熼垾宕囩), set as the default for new sessions. It carries the full wish-handling standard in its persona suffix. Other presets only run a lightweight wish detector that asks whether to switch mode or apply the wish standard.
+- Protected reverse-engineering tools: `reverse_unlock`, `reverse_info`, `reverse_strings`, `reverse_decompile`, and `reverse_open`. A session unlocks once after the user provides the fixed disabled_protect password, confirms developer authorization, accepts the risk, and types 闁告瑥绉剁槐顏嗘嫚? The plugin stores only the SHA-256 digest of the fixed password.
 - `reverse_info` includes Detect It Easy when available and a built-in read-only PE header/section/entropy fallback; `reverse_decompile` uses ILSpyCmd (or dnSpy.Console); `reverse_open` targets ExeInfo PE, dnSpy, x64dbg/x32dbg, ILSpy, Resource Hacker, and HxD when installed.
 - Reverse-tool install hints and per-session unlock state; tools are installed outside the plugin under `~/.dsh/tools/reverse` (override with `DSH_REVERSE_TOOLS`).
 
 # Changelog
 
-## 1.1.1 闁?work copy
+## 1.1.1 闂?work copy
 
 ### Added
 
@@ -38,9 +44,9 @@
 - End-turn clicks are specified as: click once, wait 100 ms, click again; do not spend time verifying the click.
 - Game-rule learning prompt: cross-check official documentation and third-party wikis/guides, record source/date, mark conflicts and confirm uncertain rules with the user. KARDS draft rules were added to app-operations/KARDS/notes.md.
 - App operations are now stored per app in a folder: `app-operations/<App>/how-to.md` for procedures and `app-operations/<App>/notes.md` for rules/explanations. `app_operation_record` writes only how-to.md and keeps history under the app folder; per-app templates moved to `app-operations/<App>/templates/`.
-- Native DSH CUA coexistence: when another provider owns `computerUse`, `coexistWithNativeCua` (default on) keeps `game_observe`, `screen_*`, and `observer_*` tools registered while Better DSH's `computer_*` tools remain disabled. The new toggle is available in Settings 闁?Better DSH.
+- Native DSH CUA coexistence: when another provider owns `computerUse`, `coexistWithNativeCua` (default on) keeps `game_observe`, `screen_*`, and `observer_*` tools registered while Better DSH's `computer_*` tools remain disabled. The new toggle is available in Settings 闂?Better DSH.
 
-## 1.1.0 闁?2026-12-19
+## 1.1.0 闂?2026-12-19
 
 ### Added
 
@@ -51,7 +57,7 @@
 - Desktop observer boxes (`observer_box_add/remove/list/clear`, `observer_observe`): click-through topmost overlay, AI-set name at top-left, multi-box, TTL, optional template relocalization, fixed mode (`auto_relocate:false`), crop/state observation; screenshots hide the overlay.
 - Window-relative observer anchors: `observer_box_add` accepts a `window` anchor (hwnd or process/title fallback, DWM-frame or client-area space); window moves follow Win32 geometry with no screenshot, `observer_observe{mode:"position"}` reports coordinates without an image, and resize uses template vision (`resize:"vision"`) or optional ratio/fixed behavior. Minimized windows hide their boxes. Full observer toolchain is injected into the session prompt.
 - Card-game guidance and masked templates: templates accept `maskPath` (white = visible, black = ignored) for partially occluded cards; observer boxes carry masks for relocalization. The prompt defines a card fallback chain (rank/suit/cost/frame -> art template -> name OCR -> slot/deck context) and requires candidates/asking instead of guessing when a card has no name or is covered.
-- Turn undo: a pre-turn workspace snapshot and a "闁逛勘鍊曞ú鏍嫉椤掑啰鏋? button beside the latest user message copy action. It restores files, then opens a fork before that message; the original session is kept. Only the latest turn is retained.
+- Turn undo: a pre-turn workspace snapshot and a "闂侀€涘嫎閸婃洖煤閺嶎厼瀚夋い鎺戝暟閺? button beside the latest user message copy action. It restores files, then opens a fork before that message; the original session is kept. Only the latest turn is retained.
 - Whole-shell warm yellow identity-gate palette via `theme.overrideTokens`, with light and dark variants.
 - Export now carries referenced image attachments under `attachments/` plus an `attachments` manifest in `session.json`.
 - Import restores attachment objects into the local store and rewrites image references to the new refs.
@@ -60,7 +66,7 @@
 - `computer_steps`: run an ordered multi-step mouse/keyboard/UIA/wait/screenshot sequence in one call, with optional keep-open and stop-on-error behavior and per-step results.
 - Exclusive mouse hook while `computer_start` is active: physical mouse movement/clicks/wheel are swallowed, injected DSH events pass, Ctrl+E still stops; `computer_stop` releases the hook. The prompt now requires releasing control before asking the user and prefers UIA/keyboard/batched actions.
 
-## 1.0.1 闁?2026-12-12
+## 1.0.1 闂?2026-12-12
 
 ### Added
 
@@ -69,7 +75,7 @@
 - Computer tools are skipped while another `computerUse` provider owns the slot, preventing duplicate controllers.
 - README section describing how the host injects these prompts and where to extend them.
 
-## 1.0.0 闁?2026-12-12
+## 1.0.0 闂?2026-12-12
 
 ### Added
 
