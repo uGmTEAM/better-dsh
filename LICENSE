@@ -1,21 +1,21 @@
-MIT License
+Copyright (c) 2026 uGmTEAM. All rights reserved.
 
-Copyright (c) 2026 Better DSH contributors
+This repository and its contents are protected by copyright. All rights are
+reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+You may view the source code and use official, unmodified release archives.
+You may not modify, copy, redistribute, sublicense, sell, or create derivative
+works from this repository or its contents without prior written permission
+from the copyright holder.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+If you need a change, please open an issue in the project repository instead of
+modifying the code:
+https://github.com/uGmTEAM/better-dsh/issues
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Earlier releases (through v1.2.7) were published under the MIT License and
+remain under that license; this license applies from the version that contains
+this file onward.
+
+Third-party components, including the optionally installed mail CLI and the
+Bilibili upload library, remain under their own licenses. See
+THIRD_PARTY_NOTICES.md.

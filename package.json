@@ -1,11 +1,11 @@
 {
   "name": "dsh-session-sync",
-  "version": "1.2.7",
+  "version": "1.2.8",
   "private": true,
   "description": "Better DSH: session zip export/import, startup splash, Bilibili, mail and Windows computer-use tools.",
   "type": "module",
   "main": "index.js",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
@@ -19,6 +19,8 @@
     "README.md",
     "CHANGELOG.md",
     "LICENSE",
+    "NOTICE",
+    "CONTRIBUTING.md",
     "THIRD_PARTY_NOTICES.md",
     "locale/",
     "app-operations/",

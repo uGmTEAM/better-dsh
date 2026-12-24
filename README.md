@@ -225,6 +225,8 @@ dsh plugin install /path/to/session-sync
 - `ui_click` / `ui_set_value` 只对可访问的原生控件生效；Electron/Chromium 网页内容通常不暴露 UIA；
 - 不要把密码、cookie 或邮件授权码写入普通会话消息。
 
-## 许可
+## 许可与版权
 
-本项目代码使用 MIT。随附的第三方光标、邮件 CLI 和依赖见 `THIRD_PARTY_NOTICES.md`；发行前请确认这些资源的再分发许可。
+本项目代码及文档版权归 uGmTEAM 所有，**保留所有权利（All rights reserved）**。允许查看源码并使用官方未修改的发布包；未经书面许可，不得修改、复制、再分发、转售或创建衍生作品。需要修改或修复，请先到 [GitHub Issues](https://github.com/uGmTEAM/better-dsh/issues) 反馈，不要直接改动内容；详见 `LICENSE`、`NOTICE` 和 `CONTRIBUTING.md`。
+
+v1.2.7 及之前已发布的版本继续适用其发布时的 MIT 许可，本许可自包含此文件的版本起生效。随附的第三方光标、邮件 CLI 和依赖见 `THIRD_PARTY_NOTICES.md`；其中 `bili_upload` 使用的 `@re3lab/bili-api` 为 GPL 许可，分发前请评估其义务。
