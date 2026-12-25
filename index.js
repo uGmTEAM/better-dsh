@@ -27,6 +27,7 @@ import z from '@deepseek-ai/schemastery'
 import { SESSION_FORMAT_VERSION, SessionId, checkSessionLog } from '@deepseek-ai/dsh-session'
 import { SessionPersistenceNotFoundError } from '@deepseek-ai/dsh-session-persistence'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createZip, readZip } from './zip.js'
 import {
   AttachmentArchiveError,
@@ -817,10 +818,10 @@ export function apply(ctx, config) {
   }
   const notifyTimer = (record, final) => {
     try {
-      const result = record.agent.followup({
+      const result = record.agent.followup(createUserMessage({
         content: [{ type: 'text', text: timerReminderText(record, final) }],
         source: { kind: 'better-dsh-timer' },
-      })
+      }))
       if (result !== undefined && result !== null && typeof result.catch === 'function') {
         result.catch((error) => {
           ctx.logger?.warn?.('better-dsh: timer followup failed', error)
