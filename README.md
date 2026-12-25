@@ -79,6 +79,13 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - 手动、定时、轮询、事件四种触发都需要独立要求和合同，不能凭一句话创建无限后台循环；
 - 待办队列是**会话内**的（不跨会话），QQ 红点自动回复先作为待办，不立即执行。
 
+### Agent 计时器
+
+- `agent_timer_set`：agent 设置倒计时；返回 timer id、开始/到期时间和提醒间隔。默认每 60 秒提醒一次，并在到期时提醒；`intervalSeconds=0` 只到期提醒；
+- 提醒通过 `agent.followup()` 主动唤醒 agent，内容包含已过去时间和剩余时间；
+- `agent_timer_status`：读取当前会话的计时器状态，支持按 id 查询；`agent_timer_cancel`：取消并移除；
+- 计时器绑定当前 agent/会话，插件重载或重启后清除；不授予任何操作权限，只提供时间上下文。
+
 ### 游戏感知与定位
 
 - `game_observe`：截图后本地算 dHash、模板匹配、OCR，不把图片发给模型；同 hash/同一区域复用上次分析；只有 `include_image` 或不确定时才把图交给 VLM；

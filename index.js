@@ -265,6 +265,12 @@ const AUTONOMY_PROMPT = `## Autonomous operation and contract
 - If a contract rule is missing or ambiguous, choose the most conservative reversible default and report the assumption. If no reasonable default exists, call autonomy_defer with the title, details, and question, continue other work rather than blocking, and ask the pending question when the session wakes on the user's next message.
 - Prefer read-only/reversible steps, verify tool results before claiming success, and report what was actually done. A failed tool call is not a completed action.`
 
+/** Agent-facing timer behavior and reminder semantics. */
+const TIMER_PROMPT = `## Agent timers
+- Use agent_timer_set when timing matters: a deadline, waiting period, or a user request to be reminded. Timers are scoped to the current agent session and are cleared on agent/plugin reload or restart.
+- A timer proactively reminds the agent with elapsed and remaining time and wakes the agent. Reminders arrive every intervalSeconds (default 60) and at expiry; set intervalSeconds=0 for an expiry-only reminder. Use agent_timer_status to read current elapsed/remaining time and agent_timer_cancel to stop a timer.
+- Reuse an existing timer for the same deadline instead of creating duplicates. Timers do not grant permission for any action; they only provide time context.`
+
 /** Guidance for turning under-specified wishes into an actionable, confirmed request. */
 const WISH_HANDLING_PROMPT = `## Wish handling (许愿)
 A "wish" is when the user has little or no domain knowledge, constraints, or concrete goal and gives only a desired outcome. Treat it as a discovery task, not a fully specified request.
@@ -758,6 +764,101 @@ export function apply(ctx, config) {
     return items
   }
 
+  /** Session-scoped timers; cleared on plugin unload. */
+  const agentTimers = new Map()
+  const timersForSession = (exec) => {
+    const key = reverseSessionKey(exec)
+    if (key === '') throw new Error('timer tools require a session')
+    let timers = agentTimers.get(key)
+    if (timers === undefined) {
+      timers = new Map()
+      agentTimers.set(key, timers)
+    }
+    return timers
+  }
+  const timerSecondsText = (seconds) => {
+    const total = Math.max(0, Math.round(seconds))
+    const hours = Math.floor(total / 3600)
+    const minutes = Math.floor((total % 3600) / 60)
+    const remainingSeconds = total % 60
+    if (hours > 0) return `${hours}h ${minutes}m ${remainingSeconds}s`
+    if (minutes > 0) return `${minutes}m ${remainingSeconds}s`
+    return `${remainingSeconds}s`
+  }
+  const timerView = (record, now = Date.now()) => {
+    const elapsedMs = Math.max(0, now - record.startedAt)
+    const remainingMs = record.finished ? 0 : Math.max(0, record.dueAt - now)
+    return {
+      id: record.id,
+      label: record.label,
+      status: record.finished ? 'finished' : 'running',
+      durationSeconds: Math.round(record.durationMs / 1000),
+      intervalSeconds: Math.round(record.intervalMs / 1000),
+      elapsedSeconds: Math.floor(elapsedMs / 1000),
+      remainingSeconds: record.finished ? 0 : Math.ceil(remainingMs / 1000),
+      elapsedText: timerSecondsText(Math.floor(elapsedMs / 1000)),
+      remainingText: timerSecondsText(record.finished ? 0 : Math.ceil(remainingMs / 1000)),
+      startedAt: new Date(record.startedAt).toISOString(),
+      dueAt: new Date(record.dueAt).toISOString(),
+      finishedAt: record.finishedAt ? new Date(record.finishedAt).toISOString() : null,
+      nextReminderAt: record.finished || record.nextAt === null || record.nextAt === undefined
+        ? null
+        : new Date(record.nextAt).toISOString(),
+      message: record.message,
+    }
+  }
+  const timerReminderText = (record, final) => {
+    const now = Date.now()
+    const elapsedSeconds = Math.max(0, Math.floor((now - record.startedAt) / 1000))
+    const remainingSeconds = final ? 0 : Math.max(0, Math.ceil((record.dueAt - now) / 1000))
+    const label = record.label.length > 0 ? `"${record.label}"` : record.id.slice(0, 8)
+    const text = `[Agent timer] ${label} ${final ? 'finished' : 'reminder'}: elapsed ${timerSecondsText(elapsedSeconds)}; remaining ${timerSecondsText(remainingSeconds)}.`
+    return record.message.length > 0 ? `${text} ${record.message}` : text
+  }
+  const notifyTimer = (record, final) => {
+    try {
+      const result = record.agent.followup({
+        content: [{ type: 'text', text: timerReminderText(record, final) }],
+        source: { kind: 'better-dsh-timer' },
+      })
+      if (result !== undefined && result !== null && typeof result.catch === 'function') {
+        result.catch((error) => {
+          ctx.logger?.warn?.('better-dsh: timer followup failed', error)
+        })
+      }
+    } catch (error) {
+      ctx.logger?.warn?.('better-dsh: timer followup failed', error)
+    }
+  }
+  const scheduleTimer = (record) => {
+    if (record.finished) return
+    const delay = Math.max(0, record.nextAt - Date.now())
+    record.handle = setTimeout(() => {
+      record.handle = null
+      if (record.finished) return
+      const now = Date.now()
+      const final = now >= record.dueAt
+      notifyTimer(record, final)
+      if (final) {
+        record.finished = true
+        record.finishedAt = now
+        record.nextAt = null
+        return
+      }
+      record.nextAt = Math.min(record.dueAt, now + record.intervalMs)
+      scheduleTimer(record)
+    }, delay)
+  }
+  ctx.effect(() => () => {
+    for (const timers of agentTimers.values()) {
+      for (const record of timers.values()) {
+        if (record.handle !== null) clearTimeout(record.handle)
+        record.finished = true
+      }
+    }
+    agentTimers.clear()
+  }, 'better-dsh: agent timers')
+
   const tools = [
     defineTool({
       name: 'disk_space',
@@ -842,6 +943,98 @@ export function apply(ctx, config) {
         if (index < 0) throw new Error('deferred item not found')
         const [removed] = items.splice(index, 1)
         return JSON.stringify({ ok: true, resolved: removed, pending: items.length })
+      },
+    }),
+    defineTool({
+      name: 'agent_timer_set',
+      description:
+        'Start a session-scoped countdown timer and proactively remind this agent of elapsed and remaining time. Reminders are delivered as follow-up messages at intervalSeconds (default 60) and at expiry; use intervalSeconds=0 for an expiry-only reminder. Use agent_timer_cancel to stop it.',
+      parameters: {
+        durationSeconds: { type: 'number', required: true, description: 'Total countdown duration, a positive integer in seconds' },
+        intervalSeconds: { type: 'number', description: 'Reminder interval in seconds; default 60; 0 means remind only at expiry' },
+        label: { type: 'string', description: 'Optional short label for this timer' },
+        message: { type: 'string', description: 'Optional note included in reminder messages' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const agent = exec?.agent
+        if (agent === undefined || agent === null || typeof agent.followup !== 'function') {
+          throw new Error('agent_timer_set requires a live agent session')
+        }
+        const durationSeconds = Number(args.durationSeconds)
+        const intervalSeconds = args.intervalSeconds === undefined ? 60 : Number(args.intervalSeconds)
+        if (!Number.isInteger(durationSeconds) || durationSeconds <= 0) {
+          throw new Error('durationSeconds must be a positive integer')
+        }
+        if (!Number.isInteger(intervalSeconds) || intervalSeconds < 0) {
+          throw new Error('intervalSeconds must be a non-negative integer')
+        }
+        const timers = timersForSession(exec)
+        const active = [...timers.values()].filter(timer => !timer.finished)
+        if (active.length >= 20) throw new Error('too many active timers in this session')
+        const now = Date.now()
+        const durationMs = durationSeconds * 1000
+        const intervalMs = intervalSeconds * 1000
+        const record = {
+          id: randomUUID(),
+          label: String(args.label ?? '').trim(),
+          message: String(args.message ?? '').trim(),
+          agent,
+          startedAt: now,
+          dueAt: now + durationMs,
+          durationMs,
+          intervalMs,
+          nextAt: intervalSeconds > 0 ? Math.min(now + intervalMs, now + durationMs) : now + durationMs,
+          handle: null,
+          finished: false,
+          finishedAt: null,
+        }
+        timers.set(record.id, record)
+        scheduleTimer(record)
+        return JSON.stringify({ ok: true, timer: timerView(record, now) })
+      },
+    }),
+    defineTool({
+      name: 'agent_timer_status',
+      description: 'Read current elapsed and remaining time for timers in the CURRENT session, including finished timers. Omit id to list all timers.',
+      parameters: {
+        id: { type: 'string', description: 'Optional timer id returned by agent_timer_set' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const timers = timersForSession(exec)
+        const now = Date.now()
+        const id = String(args.id ?? '').trim()
+        if (id.length > 0) {
+          const record = timers.get(id)
+          if (record === undefined) throw new Error('timer not found')
+          return JSON.stringify({ ok: true, timer: timerView(record, now) })
+        }
+        const list = [...timers.values()]
+          .sort((left, right) => left.dueAt - right.dueAt)
+          .map(record => timerView(record, now))
+        return JSON.stringify({ ok: true, timers: list })
+      },
+    }),
+    defineTool({
+      name: 'agent_timer_cancel',
+      description: 'Cancel and remove a timer in the CURRENT session. A finished timer can also be removed with this tool.',
+      parameters: {
+        id: { type: 'string', required: true, description: 'Timer id returned by agent_timer_set' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const timers = timersForSession(exec)
+        const id = String(args.id ?? '').trim()
+        if (id.length === 0) throw new Error('id is required')
+        const record = timers.get(id)
+        if (record === undefined) throw new Error('timer not found')
+        if (record.handle !== null) clearTimeout(record.handle)
+        record.handle = null
+        record.finished = true
+        record.finishedAt = record.finishedAt ?? Date.now()
+        timers.delete(id)
+        return JSON.stringify({ ok: true, cancelled: timerView(record) })
       },
     }),
     defineTool({
@@ -2124,6 +2317,14 @@ export function apply(ctx, config) {
         text: AUTONOMY_PROMPT,
       }),
       'better-dsh: autonomy prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.agent-timers',
+        order: 80,
+        text: TIMER_PROMPT,
+      }),
+      'better-dsh: agent timer prompt',
     )
     ctx.effect(
       () => promptService.section({
