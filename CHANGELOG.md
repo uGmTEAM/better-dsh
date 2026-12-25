@@ -1,3 +1,8 @@
+## 1.2.9 - 2026-12-25
+
+### Added
+
+- Added AssetStudio to the reverse-tool links, installation candidates, inventory, and `reverse_open` (`assetstudio`). This only registers the tool; it is not downloaded or installed automatically.
 ## 1.2.8 - 2026-12-24
 
 ### Changed
@@ -49,8 +54,8 @@
 
 ### Added
 
-- Built-in agent preset `wish` (闂備浇宕垫慨宕囩矆娓氣偓楠炲鏁撻悩鑼槷闂佽崵鍠愮€氬牓鎮㈤悡搴ｄ紜閻庤娲栧ú銊┿€?, set as the default for new sessions. It carries the full wish-handling standard in its persona suffix. Other presets only run a lightweight wish detector that asks whether to switch mode or apply the wish standard.
-- Protected reverse-engineering tools: `reverse_unlock`, `reverse_info`, `reverse_strings`, `reverse_decompile`, and `reverse_open`. A session unlocks once after the user provides the fixed disabled_protect password, confirms developer authorization, accepts the risk, and types 闂傚倷绀侀幉锟犳偡閵壯呯煋闁告挷鐒﹂～鏇熴亜韫囨挻顥為悗? The plugin stores only the SHA-256 digest of the fixed password.
+- Built-in agent preset `wish` (闂傚倷娴囧畷鍨叏瀹曞洨鐭嗗〒姘ｅ亾妤犵偛顦甸弫鎾绘偐閼碱剦妲烽梻浣藉吹閸犳劗鈧艾鐗撻幃銏ゆ偂鎼达絼绱滈柣搴ゎ潐濞叉牕煤閵娾斂鈧?, set as the default for new sessions. It carries the full wish-handling standard in its persona suffix. Other presets only run a lightweight wish detector that asks whether to switch mode or apply the wish standard.
+- Protected reverse-engineering tools: `reverse_unlock`, `reverse_info`, `reverse_strings`, `reverse_decompile`, and `reverse_open`. A session unlocks once after the user provides the fixed disabled_protect password, confirms developer authorization, accepts the risk, and types 闂傚倸鍊风粈渚€骞夐敓鐘冲仭闁靛／鍛厠闂佸憡鎸烽悞锕傦綖閺囩喆浜滈煫鍥ㄦ尰椤ョ偤鎮? The plugin stores only the SHA-256 digest of the fixed password.
 - `reverse_info` includes Detect It Easy when available and a built-in read-only PE header/section/entropy fallback; `reverse_decompile` uses ILSpyCmd (or dnSpy.Console); `reverse_open` targets ExeInfo PE, dnSpy, x64dbg/x32dbg, ILSpy, Resource Hacker, and HxD when installed.
 - Reverse-tool install hints and per-session unlock state; tools are installed outside the plugin under `~/.dsh/tools/reverse` (override with `DSH_REVERSE_TOOLS`).
 
@@ -81,7 +86,7 @@
 - Desktop observer boxes (`observer_box_add/remove/list/clear`, `observer_observe`): click-through topmost overlay, AI-set name at top-left, multi-box, TTL, optional template relocalization, fixed mode (`auto_relocate:false`), crop/state observation; screenshots hide the overlay.
 - Window-relative observer anchors: `observer_box_add` accepts a `window` anchor (hwnd or process/title fallback, DWM-frame or client-area space); window moves follow Win32 geometry with no screenshot, `observer_observe{mode:"position"}` reports coordinates without an image, and resize uses template vision (`resize:"vision"`) or optional ratio/fixed behavior. Minimized windows hide their boxes. Full observer toolchain is injected into the session prompt.
 - Card-game guidance and masked templates: templates accept `maskPath` (white = visible, black = ignored) for partially occluded cards; observer boxes carry masks for relocalization. The prompt defines a card fallback chain (rank/suit/cost/frame -> art template -> name OCR -> slot/deck context) and requires candidates/asking instead of guessing when a card has no name or is covered.
-- Turn undo: a pre-turn workspace snapshot and a "闂傚倸鍊风欢姘跺焵椤掍胶鈽夐悗姘叄閺屾稒绻濋崘鈺冾槬闁绘挶鍊濋弻鈥愁吋鎼粹€崇闁诲孩鑹鹃ˇ浼村Φ閸曨垰绠抽柟瀛樼箖濞堝爼姊? button beside the latest user message copy action. It restores files, then opens a fork before that message; the original session is kept. Only the latest turn is retained.
+- Turn undo: a pre-turn workspace snapshot and a "闂傚倸鍊搁崐椋庢濮樿泛鐒垫い鎺嶈兌閳藉鎮楀顒勫弰闁哄本绋掔换婵嬪礃閳哄喚妲梺缁樻尪閸婃繈寮婚垾鎰佸悑閹肩补鈧磭顔愰梺璇插閼归箖藝娴兼潙桅闁告洦鍨扮粻鎶芥煙鐎涙绠栨繛鍫濈埣濮? button beside the latest user message copy action. It restores files, then opens a fork before that message; the original session is kept. Only the latest turn is retained.
 - Whole-shell warm yellow identity-gate palette via `theme.overrideTokens`, with light and dark variants.
 - Export now carries referenced image attachments under `attachments/` plus an `attachments` manifest in `session.json`.
 - Import restores attachment objects into the local store and rewrites image references to the new refs.

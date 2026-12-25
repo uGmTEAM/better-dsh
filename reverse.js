@@ -37,6 +37,7 @@ export const REVERSE_TOOL_LINKS = {
   resourcehacker: 'https://www.angusj.com/resourcehacker/',
   hxd: 'https://mh-nexus.de/en/hxd/',
   strings: 'https://learn.microsoft.com/sysinternals/downloads/strings',
+  assetstudio: 'https://github.com/Perfare/AssetStudio/releases',
 }
 
 const TOOL_CANDIDATES = {
@@ -55,6 +56,7 @@ const TOOL_CANDIDATES = {
   ],
   resourcehacker: ['resourcehacker/ResourceHacker.exe'],
   hxd: ['hxd/HxD.exe', 'hxd/HxDSetup/HxD.exe'],
+  assetstudio: ['assetstudio/AssetStudio.exe', 'assetstudio/AssetStudio.GUI.exe', 'assetstudio/AssetStudioModCLI.exe'],
 }
 
 const searchNames = {
@@ -69,6 +71,7 @@ const searchNames = {
   strings: ['strings.exe', 'strings64.exe'],
   resourcehacker: ['resourcehacker.exe'],
   hxd: ['hxd.exe'],
+  assetstudio: ['assetstudio.exe', 'assetstudio.gui.exe'],
 }
 
 const located = new Map()
@@ -127,7 +130,7 @@ export async function reverseToolPath(name) {
 }
 
 export async function reverseToolInventory() {
-  const names = ['exeinfo', 'dnspy', 'dnspy_console', 'diec', 'x64dbg', 'x32dbg', 'ilspycmd', 'ilspy', 'strings', 'resourcehacker', 'hxd']
+  const names = ['exeinfo', 'dnspy', 'dnspy_console', 'diec', 'x64dbg', 'x32dbg', 'ilspycmd', 'ilspy', 'strings', 'resourcehacker', 'hxd', 'assetstudio']
   const result = {}
   for (const name of names) {
     const path = await reverseToolPath(name)
@@ -356,9 +359,10 @@ export async function reverseOpen(rawTool, rawPath) {
     ilspy: 'ilspy',
     resourcehacker: 'resourcehacker',
     hxd: 'hxd',
+    assetstudio: 'assetstudio',
   }[tool]
   if (executableName === undefined) {
-    throw new Error('tool must be one of: exeinfo, dnspy, x64dbg, x32dbg, ilspy, resourcehacker, hxd')
+    throw new Error('tool must be one of: exeinfo, dnspy, x64dbg, x32dbg, ilspy, resourcehacker, hxd, assetstudio')
   }
   const executable = await reverseToolPath(executableName)
   if (executable === undefined) {

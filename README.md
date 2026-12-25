@@ -50,9 +50,9 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - `reverse_info`：Detect It Easy（`diec.exe`；未安装时回退到只读 PE 头/节/熵检查）；
 - `reverse_strings`：GNU/Sysinternals `strings.exe`；
 - `reverse_decompile`：ILSpyCmd（`dotnet tool install -g ilspycmd`），或 dnSpy.Console；
-- `reverse_open`：打开 ExeInfo PE、dnSpy、x64dbg/x32dbg、ILSpy、Resource Hacker、HxD 的 GUI；
+- `reverse_open`：打开 ExeInfo PE、dnSpy、x64dbg/x32dbg、ILSpy、Resource Hacker、HxD、AssetStudio 的 GUI（AssetStudio 用于 Unity 资源提取）；
 - 工具安装位置可用 `DSH_REVERSE_TOOLS` 覆盖，默认 `~/.dsh/tools/reverse`；`reverse_unlock` 会返回当前工具路径和官方安装链接；
-- 推荐基础包：ExeInfo PE、dnSpyEx（dnSpy 维护分支）、ILSpyCmd、Detect It Easy、x64dbg、Resource Hacker、HxD、strings、7-Zip；可选 Ghidra、jadx/apktool、Frida 等；
+- 推荐基础包：ExeInfo PE、dnSpyEx（dnSpy 维护分支）、ILSpyCmd、Detect It Easy、x64dbg、Resource Hacker、HxD、strings、7-Zip、AssetStudio；可选 Ghidra、jadx/apktool、Frida 等；AssetStudio 目前只加入工具清单和 `reverse_open` 入口，不会自动下载；
 - 插件级 gate 只覆盖 `reverse_*` 工具；不要把逆向工具直接塞进 shell 命令来绕过保护。
 
 ### 磁盘空间保护

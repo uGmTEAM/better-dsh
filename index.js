@@ -931,10 +931,10 @@ export function apply(ctx, config) {
     defineTool({
       name: 'reverse_open',
       description:
-        'Open a local file in an installed interactive tool: exeinfo (ExeInfo PE), dnspy, x64dbg, x32dbg, ilspy, resourcehacker, or hxd. Requires reverse_unlock in this session. Use computer tools to interact with the GUI.',
+        'Open a local file in an installed interactive tool: exeinfo (ExeInfo PE), dnspy, x64dbg, x32dbg, ilspy, resourcehacker, hxd, or assetstudio (Unity AssetStudio). Requires reverse_unlock in this session. Use computer tools to interact with the GUI.',
       parameters: {
         path: { type: 'string', required: true, description: 'Local file to open' },
-        tool: { type: 'string', required: true, description: 'exeinfo, dnspy, x64dbg, x32dbg, ilspy, resourcehacker, or hxd' },
+        tool: { type: 'string', required: true, description: 'exeinfo, dnspy, x64dbg, x32dbg, ilspy, resourcehacker, hxd, or assetstudio' },
       },
       output: TEXT_OUTPUT,
       async execute(args, exec) {
