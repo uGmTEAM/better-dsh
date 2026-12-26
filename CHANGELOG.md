@@ -1,3 +1,11 @@
+## 1.7.0 - 2026-12-27
+
+### Added
+
+- Loose workspace export (`looseWorkspace` / "散装导出"): the zip contains `session.json` and `workspace-index.json` but no `workspace/` files. The export result exposes the original workspace directory and automatically opens that folder; tell the user to carry it separately.
+- Loose import requires `workspacePath` for the copied workspace. Import validates the folder against every indexed relative path and fails with a clear `workspace-required` / `workspace-missing` error when the directory or files are absent; the agent is instructed to report this to the user.
+- Export dialog and import dialog expose loose mode and the new workspace path field; workspace info and open-folder host routes support the UI.
+
 ## 1.6.0 - 2026-12-26
 
 ### Added

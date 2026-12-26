@@ -19,7 +19,7 @@ import { randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
@@ -149,6 +149,9 @@ export const inject = ['connection', 'tools', 'sessionPersistence', 'sessionQuer
 const FORMAT = 'dsh-session-sync'
 /** Archive format revision this build reads and writes. */
 const FORMAT_VERSION = 1
+/** Workspace index format for loose exports. */
+const WORKSPACE_INDEX_FORMAT = 'dsh-session-sync-workspace-index'
+const WORKSPACE_INDEX_VERSION = 1
 /** Directories never walked when collecting workspace files. */
 const SKIP_DIRS = new Set(['.git', 'node_modules', '.pnpm', '.dsh-session-sync'])
 
@@ -284,6 +287,11 @@ const TOKEN_BUDGET_PROMPT = `## Per-turn token budget
 const INITIAL_PERSONA_PROMPT = `## Initial persona
 - The Settings initialPersona text is captured for a new session at its first turn and appended to that session's system prompt. Existing sessions are not changed retroactively; later settings changes affect only newer sessions.
 - The persona is appended to the existing system prompt and never replaces DSH safety, tool, or workspace rules. Use initial_persona_set to override or clear the current session's persona, and initial_persona_status to inspect it.`
+
+/** Loose-export workflow guidance. */
+const SESSION_SYNC_PROMPT = `## Session sync
+- A loose export (\`looseWorkspace=true\`) writes session records plus \`workspace-index.json\` but does not pack the workspace files. Its result exposes the original workspace directory; tell the user that this directory must be carried separately.
+- Importing a loose archive requires \`workspacePath\` pointing at the copied workspace directory on this machine. If the workspace folder is missing or the index does not match, the tool fails with a clear error: report the missing directory/files to the user and ask for the correct copied workspace. Do not silently create an empty workspace or continue as if the workspace were complete.`
 
 /** Guidance for turning under-specified wishes into an actionable, confirmed request. */
 const WISH_HANDLING_PROMPT = `## Wish handling (许愿)
@@ -536,10 +544,13 @@ export function apply(ctx, config) {
     if (raw === null || raw.length === 0) {
       return json({ ok: false, error: { code: 'missing-session-id', message: 'sessionId is required' } }, 400)
     }
-    const includeWorkspace = url.searchParams.get('workspace') === '1'
+    const looseWorkspace = url.searchParams.get('loose') === '1'
+    const includeWorkspace = !looseWorkspace && url.searchParams.get('workspace') === '1'
     try {
-      const { document, files, attachments } = await buildArchive(ctx, config, SessionId(raw), includeWorkspace, request.signal)
-      const zip = buildZip(document, files, attachments)
+      const { document, files, attachments, workspaceIndex } = await buildArchive(
+        ctx, config, SessionId(raw), includeWorkspace, request.signal, looseWorkspace,
+      )
+      const zip = buildZip(document, files, attachments, workspaceIndex)
       return new Response(zip, {
         headers: {
           'content-type': 'application/zip',
@@ -548,6 +559,7 @@ export function apply(ctx, config) {
           'x-session-sync-files': String(files.length),
           'x-session-sync-attachments': String(document.attachments?.length ?? 0),
           'x-session-sync-bytes': String(zip.length),
+          'x-session-sync-loose': document.workspace?.loose === true ? '1' : '0',
         },
       })
     } catch (error) {
@@ -556,7 +568,74 @@ export function apply(ctx, config) {
     }
   }
 
+  const workspaceInfoRoute = async (request) => {
+    try {
+      const url = new URL(request.url)
+      const raw = url.searchParams.get('sessionId')
+      if (raw === null || raw.length === 0) {
+        return json({ ok: false, error: { code: 'missing-session-id', message: 'sessionId is required' } }, 400)
+      }
+      const { header } = await readStoredSession(ctx, SessionId(raw), request.signal)
+      const cwd = typeof header.cwd === 'string' ? header.cwd : ''
+      let exists = false
+      let isDirectory = false
+      if (cwd.length > 0) {
+        try {
+          const info = statSync(cwd)
+          exists = info.isDirectory()
+          isDirectory = info.isDirectory()
+        } catch {
+          exists = false
+        }
+      }
+      return json({ ok: true, value: { sessionId: String(raw), cwd, exists, isDirectory } })
+    } catch (error) {
+      return failure(error)
+    }
+  }
+
+  const openWorkspaceRoute = async (request) => {
+    let body
+    try {
+      body = await request.json()
+    } catch {
+      return json({ ok: false, error: { code: 'bad-request', message: 'invalid JSON body' } }, 400)
+    }
+    try {
+      const sessionId = typeof body?.sessionId === 'string' ? body.sessionId : ''
+      if (sessionId.length === 0) {
+        return json({ ok: false, error: { code: 'missing-session-id', message: 'sessionId is required' } }, 400)
+      }
+      const { header } = await readStoredSession(ctx, SessionId(sessionId), request.signal)
+      const cwd = typeof header.cwd === 'string' ? header.cwd : ''
+      if (cwd.length === 0) {
+        throw new SessionSyncError('workspace-missing', 'this session has no workspace directory', 404)
+      }
+      let isDirectory = false
+      try {
+        isDirectory = statSync(cwd).isDirectory()
+      } catch {
+        isDirectory = false
+      }
+      if (!isDirectory) {
+        throw new SessionSyncError('workspace-missing', `the session workspace folder is missing: ${cwd}`, 404)
+      }
+      if (process.platform === 'win32') {
+        spawn('explorer.exe', [cwd], { detached: true, stdio: 'ignore' }).unref()
+      } else if (process.platform === 'darwin') {
+        spawn('open', [cwd], { detached: true, stdio: 'ignore' }).unref()
+      } else {
+        spawn('xdg-open', [cwd], { detached: true, stdio: 'ignore' }).unref()
+      }
+      return json({ ok: true, value: { cwd, opened: true } })
+    } catch (error) {
+      return failure(error)
+    }
+  }
+
   const importRoute = async (request) => {
+    const url = new URL(request.url)
+    const workspacePath = url.searchParams.get('workspacePath') ?? ''
     const mediaType = request.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
     if (mediaType !== 'application/octet-stream' && mediaType !== 'application/zip') {
       return json({ ok: false, error: { code: 'bad-content-type', message: 'content type must be application/zip or application/octet-stream' } }, 415)
@@ -574,7 +653,7 @@ export function apply(ctx, config) {
       )
     }
     try {
-      const value = await importArchive(ctx, config, bytes, request.signal)
+      const value = await importArchive(ctx, config, bytes, request.signal, workspacePath)
       return json({ ok: true, value })
     } catch (error) {
       ctx.logger?.warn?.(`session-sync: import failed: ${error?.message ?? String(error)}`)
@@ -685,6 +764,24 @@ export function apply(ctx, config) {
       fetch: exportRoute,
     }),
     'session-sync: export route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/workspace',
+      methods: ['GET'],
+      requestBody: 'buffered',
+      fetch: workspaceInfoRoute,
+    }),
+    'session-sync: workspace info route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-sync/open-workspace',
+      methods: ['POST'],
+      requestBody: 'buffered',
+      fetch: openWorkspaceRoute,
+    }),
+    'session-sync: open workspace route',
   )
   ctx.effect(
     () => ctx.connection.fetch.register({
@@ -1321,16 +1418,20 @@ export function apply(ctx, config) {
     defineTool({
       name: 'session_sync_export',
       description:
-        'Export one complete DSH session (messages, tool calls and results) to a portable .zip containing session.json, referenced image attachments and optional workspace entries. Set includeWorkspace to also carry the files under the session working directory. Returns the written path, sizes and attachment counts.',
+        'Export one complete DSH session (messages, tool calls and results) to a portable .zip containing session.json, referenced image attachments and optional workspace entries. Set includeWorkspace to also carry the files under the session working directory. Set looseWorkspace=true for a loose export when the workspace is too large: workspace files are not packed; workspace-index.json and the original workspace directory are returned instead, and the user must carry that directory separately. Returns the written path, sizes, workspace mode and attachment counts.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Session id to export' },
         includeWorkspace: { type: 'boolean', description: 'Also carry the workspace files (default false)' },
+        looseWorkspace: { type: 'boolean', description: 'Loose export: omit workspace files, include workspace-index.json and return the directory the user must carry separately' },
         outputPath: { type: 'string', description: 'Absolute .zip path to write; defaults to ~/.dsh/session-sync/exports/' },
       },
       output: TEXT_OUTPUT,
       async execute(args, exec) {
-        const { document, files, attachments } = await buildArchive(ctx, config, SessionId(args.sessionId), args.includeWorkspace === true, exec.signal)
-        const zip = buildZip(document, files, attachments)
+        const looseWorkspace = args.looseWorkspace === true
+        const { document, files, attachments, workspaceIndex } = await buildArchive(
+          ctx, config, SessionId(args.sessionId), args.includeWorkspace === true && !looseWorkspace, exec.signal, looseWorkspace,
+        )
+        const zip = buildZip(document, files, attachments, workspaceIndex)
         const outputPath = typeof args.outputPath === 'string' && args.outputPath.length > 0
           ? args.outputPath
           : join(homedir(), '.dsh', 'session-sync', 'exports', `session-${safeName(args.sessionId)}.zip`)
@@ -1343,6 +1444,10 @@ export function apply(ctx, config) {
           events: document.session.events.length,
           workspaceFiles: files.length,
           workspaceIncluded: document.workspace?.included === true,
+          workspaceLoose: document.workspace?.loose === true,
+          workspaceRoot: document.workspace?.root ?? '',
+          workspaceIndex: workspaceIndex !== null,
+          workspaceIndexedFiles: workspaceIndex?.files?.length ?? 0,
           attachments: attachments.length,
           attachmentsMissing: Array.isArray(document.attachmentsMissing) ? document.attachmentsMissing.length : 0,
           skipped: document.workspace?.skipped ?? [],
@@ -1352,14 +1457,15 @@ export function apply(ctx, config) {
     defineTool({
       name: 'session_sync_import',
       description:
-        'Import a .zip: a Better DSH session_sync export, an official DSH session-log export (session[.vN].jsonl + media), or an official DeepSeek chat export (deepseek_data-*.zip). The official DeepSeek format is delegated to the mounted official importer; a new workspace is created and it may return multiple sessionIds. Existing Better DSH exports and legacy .dshsync JSON remain supported. Image attachments are restored when present; missing images become text placeholders. Returns the new session id(s), working directory and counts.',
+        'Import a .zip: a Better DSH session_sync export, an official DSH session-log export (session[.vN].jsonl + media), or an official DeepSeek chat export (deepseek_data-*.zip). The official DeepSeek format is delegated to the mounted official importer; a new workspace is created and it may return multiple sessionIds. Existing Better DSH exports and legacy .dshsync JSON remain supported. Image attachments are restored when present; missing images become text placeholders. Loose exports require workspacePath pointing at the copied workspace directory; if it is missing or incomplete the tool fails and the agent must tell the user. Returns the new session id(s), working directory and counts.',
       parameters: {
         path: { type: 'string', required: true, description: 'Absolute path of the .zip archive to import' },
+        workspacePath: { type: 'string', description: 'For a loose export: absolute path of the copied workspace directory on this machine; required when the archive has no workspace files' },
       },
       output: TEXT_OUTPUT,
       async execute(args, exec) {
         const bytes = await readFile(args.path)
-        const value = await importArchive(ctx, config, new Uint8Array(bytes), exec.signal)
+        const value = await importArchive(ctx, config, new Uint8Array(bytes), exec.signal, typeof args.workspacePath === 'string' ? args.workspacePath : '')
         return JSON.stringify(value)
       },
     }),
@@ -2455,6 +2561,14 @@ export function apply(ctx, config) {
   if (promptService !== undefined && promptService !== null && typeof promptService.section === 'function') {
     ctx.effect(
       () => promptService.section({
+        name: 'better-dsh.session-sync',
+        order: 66,
+        text: SESSION_SYNC_PROMPT,
+      }),
+      'better-dsh: session sync prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
         name: 'better-dsh.initial-persona-guidance',
         order: 67,
         text: INITIAL_PERSONA_PROMPT,
@@ -2885,8 +2999,9 @@ const TEXT_OUTPUT = {
  * @param {string} sessionId - session to export.
  * @param {boolean} includeWorkspace - whether to walk the session working directory.
  * @param {AbortSignal} [signal] - cancellation.
+ * @param {boolean} [looseWorkspace] - write only a workspace index, not workspace bytes.
  */
-async function buildArchive(ctx, config, sessionId, includeWorkspace, signal) {
+async function buildArchive(ctx, config, sessionId, includeWorkspace, signal, looseWorkspace = false) {
   const { header, events } = await readStoredSession(ctx, sessionId, signal)
   if (header.isSeeded === true) {
     throw new SessionSyncError(
@@ -2902,7 +3017,18 @@ async function buildArchive(ctx, config, sessionId, includeWorkspace, signal) {
   }
   const title = titleOf(events)
   let workspace = { included: false }
-  if (includeWorkspace && typeof header.cwd === 'string' && header.cwd.length > 0) {
+  let workspaceIndex = null
+  if (looseWorkspace && typeof header.cwd === 'string' && header.cwd.length > 0) {
+    workspaceIndex = await indexWorkspace(header.cwd, signal)
+    workspace = {
+      included: false,
+      loose: true,
+      root: workspaceIndex.root,
+      files: workspaceIndex.files,
+      skipped: workspaceIndex.skipped,
+      totalBytes: workspaceIndex.totalBytes,
+    }
+  } else if (includeWorkspace && typeof header.cwd === 'string' && header.cwd.length > 0) {
     workspace = await collectWorkspace(header.cwd, config, signal)
   }
   const attachmentArchive = await exportSessionAttachments(ctx, events, config, signal)
@@ -2920,12 +3046,23 @@ async function buildArchive(ctx, config, sessionId, includeWorkspace, signal) {
           files: workspace.files.map((file) => ({ path: file.path, size: file.data.byteLength })),
           skipped: workspace.skipped,
         }
-      : { included: false },
+      : workspace.loose
+        ? {
+            included: false,
+            loose: true,
+            root: workspace.root,
+            index: 'workspace-index.json',
+            files: workspace.files.length,
+            totalBytes: workspace.totalBytes,
+            skipped: workspace.skipped,
+          }
+        : { included: false },
   }
   return {
     document,
     files: workspace.included ? workspace.files : [],
     attachments: attachmentArchive.files,
+    workspaceIndex,
   }
 }
 
@@ -2934,13 +3071,20 @@ async function buildArchive(ctx, config, sessionId, includeWorkspace, signal) {
  * @param {object} document - session.json contents.
  * @param {{ path: string, data: Buffer }[]} files - workspace files.
  * @param {{ path: string, data: Buffer }[]} [attachments] - image attachment files.
+ * @param {object} [workspaceIndex] - loose workspace index document.
  * @returns {Buffer} the zip archive.
  */
-function buildZip(document, files, attachments = []) {
+function buildZip(document, files, attachments = [], workspaceIndex = null) {
   const entries = [{
     name: 'session.json',
     data: Buffer.from(JSON.stringify(document), 'utf8'),
   }]
+  if (workspaceIndex !== null && workspaceIndex !== undefined) {
+    entries.push({
+      name: 'workspace-index.json',
+      data: Buffer.from(JSON.stringify(workspaceIndex), 'utf8'),
+    })
+  }
   for (const file of files) {
     entries.push({ name: `workspace/${file.path}`, data: file.data })
   }
@@ -3071,6 +3215,68 @@ async function collectWorkspace(root, config, signal) {
 
   await walk(root)
   return { included: true, root, files, skipped }
+}
+
+/**
+ * Index one workspace without reading file contents. Loose exports use this
+ * when the workspace is too large to pack; import verifies the supplied copy
+ * against the recorded relative paths.
+ */
+async function indexWorkspace(root, signal) {
+  const files = []
+  const skipped = []
+  let totalBytes = 0
+
+  const walk = async (dir) => {
+    signal?.throwIfAborted()
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch (error) {
+      skipped.push({ path: relative(root, dir), reason: `unreadable: ${error?.message ?? String(error)}` })
+      return
+    }
+    for (const entry of entries) {
+      signal?.throwIfAborted()
+      const abs = join(dir, entry.name)
+      const rel = relative(root, abs).split(sep).join('/')
+      if (entry.isSymbolicLink()) {
+        skipped.push({ path: rel, reason: 'symbolic link' })
+        continue
+      }
+      if (entry.isDirectory()) {
+        if (SKIP_DIRS.has(entry.name)) {
+          skipped.push({ path: rel, reason: 'excluded directory' })
+          continue
+        }
+        await walk(abs)
+        continue
+      }
+      if (!entry.isFile()) continue
+      let size
+      try {
+        size = (await stat(abs)).size
+      } catch (error) {
+        skipped.push({ path: rel, reason: `unreadable: ${error?.message ?? String(error)}` })
+        continue
+      }
+      files.push({ path: rel, size })
+      totalBytes += size
+    }
+  }
+
+  await walk(root)
+  files.sort((left, right) => left.path.localeCompare(right.path))
+  return {
+    format: WORKSPACE_INDEX_FORMAT,
+    version: WORKSPACE_INDEX_VERSION,
+    root,
+    createdAt: new Date().toISOString(),
+    files,
+    skipped,
+    totalBytes,
+    note: 'Workspace file contents are not included in this archive. Carry the workspace directory separately and pass its new location as workspacePath when importing.',
+  }
 }
 
 /** Whether the bytes start with a ZIP local/empty-archive signature. */
@@ -3264,11 +3470,13 @@ async function importOfficialDeepseekChatExport(ctx, config, input, signal) {
  * @param {object} config - resolved config.
  * @param {Uint8Array} bytes - archive bytes.
  * @param {AbortSignal} [signal] - cancellation.
+ * @param {string} [workspacePath] - local copy of a loose workspace.
  */
-async function importArchive(ctx, config, bytes, signal) {
+async function importArchive(ctx, config, bytes, signal, workspacePath = '') {
   const input = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
   let archive
   let workspaceFiles
+  let workspaceIndex = null
   let attachmentEntries = new Map()
   let sourceFormat = 'dsh-session-sync'
   if (isZip(input)) {
@@ -3296,6 +3504,14 @@ async function importArchive(ctx, config, bytes, signal) {
         archive = JSON.parse(sessionEntry.data.toString('utf8'))
       } catch {
         throw new SessionSyncError('bad-archive', 'session.json is not valid JSON', 400)
+      }
+      const indexEntry = entries.find((entry) => entry.name === 'workspace-index.json')
+      if (indexEntry !== undefined) {
+        try {
+          workspaceIndex = JSON.parse(indexEntry.data.toString('utf8'))
+        } catch {
+          throw new SessionSyncError('bad-archive', 'workspace-index.json is not valid JSON', 400)
+        }
       }
       workspaceFiles = entries
         .filter((entry) => entry.name.startsWith('workspace/'))
@@ -3342,10 +3558,94 @@ async function importArchive(ctx, config, bytes, signal) {
   }
   signal?.throwIfAborted()
 
-  const included = workspaceFiles.length > 0 || archive.workspace?.included === true
-  const suffix = `${stamp()}-${safeName(header.id).slice(-8)}-${randomUUID().slice(0, 4)}`
-  const targetDir = join(effectiveImportRoot(config), `imported-${suffix}`)
-  await mkdir(targetDir, { recursive: true })
+  const loose = workspaceIndex !== null || archive.workspace?.loose === true
+  let included = false
+  let targetDir
+  let looseSourceRoot = ''
+  if (loose) {
+    if (workspaceIndex === null) {
+      throw new SessionSyncError(
+        'workspace-index-missing',
+        'this is a loose export but the archive has no workspace-index.json; ask the user to re-export with the loose workspace index',
+        400,
+      )
+    }
+    if (
+      workspaceIndex?.format !== WORKSPACE_INDEX_FORMAT
+      || workspaceIndex?.version !== WORKSPACE_INDEX_VERSION
+      || !Array.isArray(workspaceIndex?.files)
+    ) {
+      throw new SessionSyncError('bad-archive', 'workspace-index.json has an unsupported format or file list', 400)
+    }
+    if (archive.workspace?.included === true || workspaceFiles.length > 0) {
+      throw new SessionSyncError(
+        'bad-archive',
+        'the archive mixes an included workspace with a loose workspace index',
+        400,
+      )
+    }
+    if (typeof workspacePath !== 'string' || workspacePath.trim().length === 0) {
+      throw new SessionSyncError(
+        'workspace-required',
+        'this loose export does not contain workspace files. Ask the user for the copied workspace directory, then retry with workspacePath set to its absolute path.',
+        400,
+      )
+    }
+    targetDir = resolve(workspacePath.trim())
+    let provided
+    try {
+      provided = await stat(targetDir)
+    } catch {
+      throw new SessionSyncError(
+        'workspace-missing',
+        `the loose workspace directory was not found: ${targetDir}. Ask the user to carry the workspace folder separately and provide its new absolute path.`,
+        404,
+      )
+    }
+    if (!provided.isDirectory()) {
+      throw new SessionSyncError(
+        'workspace-missing',
+        `the loose workspace path is not a directory: ${targetDir}. Ask the user for the copied workspace folder.`,
+        400,
+      )
+    }
+    const missing = []
+    const invalid = []
+    for (const expected of workspaceIndex.files) {
+      const rel = typeof expected?.path === 'string' ? expected.path : ''
+      const destination = containedPath(targetDir, rel)
+      if (destination === undefined) {
+        invalid.push(String(rel))
+        continue
+      }
+      try {
+        const info = await stat(destination)
+        if (!info.isFile()) missing.push(rel)
+      } catch {
+        missing.push(rel)
+      }
+    }
+    if (invalid.length > 0) {
+      throw new SessionSyncError(
+        'bad-archive',
+        `workspace-index.json contains an invalid path: ${invalid.slice(0, 10).join(', ')}`,
+        400,
+      )
+    }
+    if (missing.length > 0) {
+      throw new SessionSyncError(
+        'workspace-missing',
+        `the supplied workspace is missing ${missing.length} indexed file(s): ${missing.slice(0, 10).join(', ')}${missing.length > 10 ? ', …' : ''}. Ask the user to provide the complete copied workspace directory.`,
+        400,
+      )
+    }
+    looseSourceRoot = typeof workspaceIndex.root === 'string' ? workspaceIndex.root : ''
+  } else {
+    included = workspaceFiles.length > 0 || archive.workspace?.included === true
+    const suffix = `${stamp()}-${safeName(header.id).slice(-8)}-${randomUUID().slice(0, 4)}`
+    targetDir = join(effectiveImportRoot(config), `imported-${suffix}`)
+    await mkdir(targetDir, { recursive: true })
+  }
   let writtenFiles = 0
   let writtenBytes = 0
   if (included) {
@@ -3422,6 +3722,10 @@ async function importArchive(ctx, config, bytes, signal) {
     cwd: targetDir,
     workspaceAttached,
     workspaceIncluded: included,
+    workspaceLoose: loose,
+    workspaceIndexMatched: loose,
+    workspaceIndexedFiles: loose ? workspaceIndex.files.length : 0,
+    workspaceSourceRoot: loose ? looseSourceRoot : '',
     filesWritten: writtenFiles,
     bytesWritten: writtenBytes,
     attachmentsImported: restored.stats.attachmentsImported,

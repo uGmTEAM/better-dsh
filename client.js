@@ -24,6 +24,12 @@ window.__ModuleLoader__.load({
       'export.title': '导出会话',
       'export.description': '把完整会话记录（消息、工具调用与结果）打包成一个 .zip：内含 session.json 和 workspace/ 工作区文件，可带到另一台设备导入。',
       'export.includeWorkspace': '同时打包工作区文件',
+      'export.loose': '散装导出（不打包工作区，仅生成索引；适合工作区过大）',
+      'export.looseHint': '散装导出不会把工作区文件放进 zip，而会附带 workspace-index.json。导出后会显示工作区目录；请完整携带该目录，并在导入时填写它的新位置。',
+      'export.looseDone': '已开始下载散装归档（含工作区索引，不含工作区文件）。',
+      'export.workspaceDir': '需要携带的工作区目录：{path}',
+      'export.looseCarry': '请把这个目录完整复制到另一台设备。导入时填写它的新位置；目录缺失或文件不全将无法导入。',
+      'export.openDir': '打开工作区目录',
       'export.run': '开始导出',
       'export.busy': '正在打包…',
       'export.done': '已导出 {size}，共 {files} 个工作区文件。',
@@ -31,6 +37,10 @@ window.__ModuleLoader__.load({
       'import.open': '导入会话',
       'import.title': '导入会话',
       'import.description': '选择另一台设备导出的 .zip 压缩包。导入后会作为新会话出现在会话列表中。',
+      'import.workspacePath': '工作区目录（散装导出必填）',
+      'import.workspacePathHint': '导入散装归档时，填写你已复制到本机的工作区目录；导入会按工作区索引校验文件。普通归档留空即可。',
+      'import.looseResult': '已按索引绑定工作区：{path}（已校验 {files} 个文件）。',
+      'import.pick': '选择目录',
       'import.choose': '选择文件',
       'import.change': '更换文件',
       'import.hint': '若压缩包不含工作区文件，导入的会话工作区为空；之后可把需要的文件拷进该目录再继续。',
@@ -192,6 +202,12 @@ window.__ModuleLoader__.load({
       'export.title': 'Export session',
       'export.description': 'Pack the complete session (messages, tool calls and results) into one .zip containing session.json and the workspace/ files, ready to import on another machine.',
       'export.includeWorkspace': 'Also pack the workspace files',
+      'export.loose': 'Loose export (do not pack workspace; include index only; for large workspaces)',
+      'export.looseHint': 'A loose export omits workspace files and adds workspace-index.json. After export, the workspace directory is shown; carry that directory separately and provide its new location when importing.',
+      'export.looseDone': 'The loose archive download started (workspace index included; no workspace files).',
+      'export.workspaceDir': 'Workspace directory to carry: {path}',
+      'export.looseCarry': 'Copy this directory in full to the other machine. Enter its new location at import; import fails if the directory or indexed files are missing.',
+      'export.openDir': 'Open workspace directory',
       'export.run': 'Export',
       'export.busy': 'Packing…',
       'export.done': 'Exported {size} with {files} workspace files.',
@@ -199,6 +215,10 @@ window.__ModuleLoader__.load({
       'import.open': 'Import session',
       'import.title': 'Import session',
       'import.description': 'Choose a .zip archive exported from another machine. The session is imported as a new session in the list.',
+      'import.workspacePath': 'Workspace directory (required for loose exports)',
+      'import.workspacePathHint': 'For a loose archive, enter the workspace copy on this machine; import verifies it against the workspace index. Leave empty for a normal archive.',
+      'import.looseResult': 'Bound workspace by index: {path} ({files} files verified).',
+      'import.pick': 'Choose directory',
       'import.choose': 'Choose file',
       'import.change': 'Change file',
       'import.hint': 'When the archive has no workspace files, the imported workspace starts empty; copy the needed files in later.',
@@ -1707,6 +1727,8 @@ window.__ModuleLoader__.load({
     /** Export dialog: choose workspace packing, then download the archive. */
     function ExportDialog({ target, t, onClose, onManagedChanged }) {
       const [includeWorkspace, setIncludeWorkspace] = useState(true)
+      const [looseWorkspace, setLooseWorkspace] = useState(false)
+      const [workspaceRoot, setWorkspaceRoot] = useState('')
       const [phase, setPhase] = useState('idle')
       const [error, setError] = useState(null)
       const touched = useRef(false)
@@ -1721,6 +1743,15 @@ window.__ModuleLoader__.load({
             }
           })
           .catch(() => {})
+        fetch(`api/session-sync/workspace?sessionId=${encodeURIComponent(target.sessionId)}`)
+          .then(response => response.json())
+          .then((body) => {
+            if (!alive) return
+            if (body !== null && body.ok === true && body.value !== undefined) {
+              setWorkspaceRoot(typeof body.value.cwd === 'string' ? body.value.cwd : '')
+            }
+          })
+          .catch(() => {})
         return () => { alive = false }
       }, [])
       const busy = phase === 'running'
@@ -1731,15 +1762,29 @@ window.__ModuleLoader__.load({
         // Let the browser download the response natively instead of reading a
         // potentially huge zip into a Blob through fetch(). Large sessions can
         // be hundreds of MB and fail with "Failed to fetch" in that path.
-        const query = `sessionId=${encodeURIComponent(target.sessionId)}&workspace=${includeWorkspace ? '1' : '0'}`
+        const query = `sessionId=${encodeURIComponent(target.sessionId)}&workspace=${includeWorkspace && !looseWorkspace ? '1' : '0'}&loose=${looseWorkspace ? '1' : '0'}`
         const anchor = document.createElement('a')
         anchor.href = `api/session-sync/export?${query}`
         anchor.download = `${safeFilename(target.title)}-${String(target.sessionId).slice(-8)}.zip`
         document.body.appendChild(anchor)
         anchor.click()
         anchor.remove()
+        if (looseWorkspace) {
+          void fetch('api/session-sync/open-workspace', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ sessionId: target.sessionId }),
+          }).catch(() => {})
+        }
         setPhase('done')
         onManagedChanged?.()
+      }
+      const openWorkspace = () => {
+        void fetch('api/session-sync/open-workspace', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId: target.sessionId }),
+        }).catch(() => {})
       }
       const footer = phase === 'done'
         ? h('button', { type: 'button', style: primaryButton, onClick: close }, t('dialog.done'))
@@ -1763,26 +1808,49 @@ window.__ModuleLoader__.load({
       }, phase === 'done'
         ? h('div', { style: bodyStyle },
           h('div', { style: resultBoxStyle },
-            h('div', null, t('export.download')),
+            h('div', null, looseWorkspace ? t('export.looseDone') : t('export.download')),
+            looseWorkspace && workspaceRoot.length > 0
+              ? h('div', { style: { marginTop: 8, wordBreak: 'break-all' } }, t('export.workspaceDir', { path: workspaceRoot }))
+              : null,
+            looseWorkspace
+              ? h('div', { style: { marginTop: 8 } }, t('export.looseCarry'))
+              : null,
+            looseWorkspace && workspaceRoot.length > 0
+              ? h('button', { type: 'button', style: { ...secondaryButton, marginTop: 8 }, onClick: openWorkspace }, t('export.openDir'))
+              : null,
           ),
         )
         : h('div', { style: bodyStyle },
           h('label', { style: fieldRowStyle },
             h('input', {
               type: 'checkbox',
-              checked: includeWorkspace,
-              disabled: busy,
+              checked: includeWorkspace && !looseWorkspace,
+              disabled: busy || looseWorkspace,
               onChange: (event) => { touched.current = true; setIncludeWorkspace(event.target.checked) },
             }),
             h('span', null, t('export.includeWorkspace')),
           ),
+          h('label', { style: fieldRowStyle },
+            h('input', {
+              type: 'checkbox',
+              checked: looseWorkspace,
+              disabled: busy,
+              onChange: (event) => { setLooseWorkspace(event.target.checked) },
+            }),
+            h('span', null, t('export.loose')),
+          ),
+          looseWorkspace ? h('p', { style: hintStyle }, t('export.looseHint')) : null,
+          looseWorkspace && workspaceRoot.length > 0
+            ? h('div', { style: { ...hintStyle, wordBreak: 'break-all' } }, t('export.workspaceDir', { path: workspaceRoot }))
+            : null,
           error !== null ? h('p', { style: errorStyle, role: 'alert' }, t('dialog.failed', { message: error })) : null,
         ))
     }
 
     /** Import dialog: pick one archive, upload it, report the new session. */
-    function ImportDialog({ t, onClose, refresh, onManagedChanged }) {
+    function ImportDialog({ t, onClose, refresh, onManagedChanged, pickDirectory }) {
       const [file, setFile] = useState(null)
+      const [workspacePath, setWorkspacePath] = useState('')
       const [phase, setPhase] = useState('idle')
       const [error, setError] = useState(null)
       const [result, setResult] = useState(null)
@@ -1802,7 +1870,10 @@ window.__ModuleLoader__.load({
         setError(null)
         try {
           const bytes = await file.arrayBuffer()
-          const response = await fetch('api/session-sync/import', {
+          const workspaceQuery = workspacePath.trim().length > 0
+            ? `?workspacePath=${encodeURIComponent(workspacePath.trim())}`
+            : ''
+          const response = await fetch(`api/session-sync/import${workspaceQuery}`, {
             method: 'POST',
             headers: { 'content-type': 'application/octet-stream' },
             body: bytes,
@@ -1822,6 +1893,15 @@ window.__ModuleLoader__.load({
           setPhase('idle')
         } finally {
           request.current = null
+        }
+      }
+      const pickWorkspace = async () => {
+        if (typeof pickDirectory !== 'function') return
+        try {
+          const chosen = await pickDirectory()
+          if (typeof chosen === 'string' && chosen.length > 0) setWorkspacePath(chosen)
+        } catch {
+          // User cancelled or the picker is unavailable.
         }
       }
       const footer = phase === 'done'
@@ -1855,6 +1935,12 @@ window.__ModuleLoader__.load({
             typeof result.cwd === 'string' && result.cwd.length > 0
               ? h('div', { style: { marginTop: 6, wordBreak: 'break-all' } }, t('import.workspace', { path: result.cwd }))
               : null,
+            result.workspaceIndexMatched === true
+              ? h('div', { style: { marginTop: 6, wordBreak: 'break-all' } }, t('import.looseResult', {
+                path: result.cwd,
+                files: String(result.workspaceIndexedFiles ?? 0),
+              }))
+              : null,
             h('div', { style: { marginTop: 6, color: 'var(--dsw-alias-label-secondary, #666666)' } }, t('import.refresh')),
           ),
         )
@@ -1881,6 +1967,22 @@ window.__ModuleLoader__.load({
                 event.target.value = ''
               },
             }),
+          ),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: '6px' } },
+            h('span', { style: { color: 'var(--dsw-alias-label-secondary, #666666)' } }, t('import.workspacePath')),
+            h('div', { style: { display: 'flex', gap: '8px' } },
+              h('input', {
+                type: 'text',
+                value: workspacePath,
+                disabled: busy,
+                placeholder: t('import.workspacePathHint'),
+                style: { ...inputStyle, flex: 1, minWidth: 0 },
+                onChange: (event) => { setWorkspacePath(event.target.value) },
+              }),
+              typeof pickDirectory === 'function'
+                ? h('button', { type: 'button', style: secondaryButton, disabled: busy, onClick: pickWorkspace }, t('import.pick'))
+                : null,
+            ),
           ),
           h('p', { style: hintStyle }, t('import.hint')),
           error !== null ? h('p', { style: errorStyle, role: 'alert' }, t('dialog.failed', { message: error })) : null,
@@ -1991,7 +2093,7 @@ window.__ModuleLoader__.load({
     }
 
     /** The single overlay that renders whichever dialog the store opened. */
-    function Overlay({ store, t, refresh, refreshManaged }) {
+    function Overlay({ store, t, refresh, refreshManaged, pickDirectory }) {
       const view = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot)
       if (view === null) return null
       if (view.kind === 'export') {
@@ -2012,7 +2114,7 @@ window.__ModuleLoader__.load({
           },
         })
       }
-      return h(ImportDialog, { t, onClose: store.close, refresh, onManagedChanged: refreshManaged })
+      return h(ImportDialog, { t, onClose: store.close, refresh, onManagedChanged: refreshManaged, pickDirectory })
     }
 
     /** Settings page: import root and the export include-workspace default. */
@@ -3039,7 +3141,14 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
           id: 'session-sync.overlay',
-        }, () => h(Overlay, { store, t, refresh, refreshManaged })))
+        }, () => {
+          const uiWorkspace = ctx.get('uiWorkspace')
+          const pickDirectory = uiWorkspace !== undefined && uiWorkspace !== null
+            && typeof uiWorkspace.pickDirectory === 'function'
+            ? () => uiWorkspace.pickDirectory()
+            : undefined
+          return h(Overlay, { store, t, refresh, refreshManaged, pickDirectory })
+        }))
 
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',
