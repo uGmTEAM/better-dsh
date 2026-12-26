@@ -1,3 +1,10 @@
+## 1.6.0 - 2026-12-26
+
+### Added
+
+- Initial persona setting: editable multi-line `initialPersona` in Settings (empty by default). Captured at the first `turn/start` of a new session and appended to that session's system prompt; existing sessions are not retroactively changed.
+- `initial_persona_set` overrides/clears the current session persona; `initial_persona_status` reports snapshot state. Snapshots persist in `~/.dsh/session-sync/initial-persona.json`.
+
 ## 1.5.0 - 2026-12-26
 
 ### Added

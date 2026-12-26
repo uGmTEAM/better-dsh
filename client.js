@@ -119,6 +119,8 @@ window.__ModuleLoader__.load({
       'settings.autonomyOutOfContractForbid': '禁止越界',
       'settings.tokenLimitPerTurn': '单回合 token 警告阈值',
       'settings.tokenLimitPerTurnHint': '单个用户回合内所有模型调用的 input+output tokens 合计；达到后警告 agent 收尾并结算。0 = 关闭。',
+      'settings.initialPersona': '初始人格',
+      'settings.initialPersonaHint': '留空则不添加。新会话第一次开始时读取此文本并追加到系统提示；已有会话不追溯；agent 可用 initial_persona_set 覆盖当前会话。',
       'settings.featureUiStyle': '暖色界面风格',
       'settings.featureUiStyleHint': '应用 Better DSH 的暖黄色 Identity Gate 主题；关闭后恢复 DSH 默认配色。',
       'settings.featureSplash': '启动动画',
@@ -285,6 +287,8 @@ window.__ModuleLoader__.load({
       'settings.autonomyOutOfContractForbid': 'Forbid out of contract',
       'settings.tokenLimitPerTurn': 'Per-turn token warning threshold',
       'settings.tokenLimitPerTurnHint': 'Soft limit for input + output tokens across all model calls in one user turn; when reached, the agent is warned to finish and settle. 0 disables.',
+      'settings.initialPersona': 'Initial persona',
+      'settings.initialPersonaHint': 'Leave empty to disable. Captured and appended to the system prompt when a new session starts; existing sessions are unchanged. Agents can override the current session with initial_persona_set.',
       'settings.featureUiStyle': 'Warm interface palette',
       'settings.featureUiStyleHint': 'Apply the Better DSH warm Identity Gate theme; turn off to use the default DSH colors.',
       'settings.featureSplash': 'Startup animation',
@@ -2016,6 +2020,7 @@ window.__ModuleLoader__.load({
       const [loading, setLoading] = useState(true)
       const [importRoot, setImportRoot] = useState('')
       const [tokenLimit, setTokenLimit] = useState('100000')
+      const [initialPersona, setInitialPersona] = useState('')
       const [defaultRoot, setDefaultRoot] = useState('')
       const [effective, setEffective] = useState('')
       const [includeDefault, setIncludeDefault] = useState(true)
@@ -2049,6 +2054,7 @@ window.__ModuleLoader__.load({
         if (value === undefined || value === null) return
         setImportRoot(typeof value.importRoot === 'string' ? value.importRoot : '')
         setTokenLimit(String(Number.isFinite(value.tokenLimitPerTurn) ? value.tokenLimitPerTurn : 100000))
+        setInitialPersona(typeof value.initialPersona === 'string' ? value.initialPersona : '')
         setDefaultRoot(typeof value.defaultImportRoot === 'string' ? value.defaultImportRoot : '')
         setEffective(typeof value.effectiveImportRoot === 'string' ? value.effectiveImportRoot : '')
         setIncludeDefault(value.includeWorkspaceByDefault !== false)
@@ -2292,6 +2298,22 @@ window.__ModuleLoader__.load({
         onKeyDown: (event) => {
           if (event.key === 'Enter') event.currentTarget.blur()
         },
+      })),
+      h('div', {
+        key: 'initial-persona-setting',
+        style: { display: 'flex', flexDirection: 'column', gap: '8px' },
+      },
+      h('div', null,
+        h('div', { style: labelStyle }, t('settings.initialPersona')),
+        h('p', { style: { ...hintStyle, marginTop: '4px' } }, t('settings.initialPersonaHint')),
+      ),
+      h('textarea', {
+        rows: 6,
+        value: initialPersona,
+        spellCheck: false,
+        style: { ...inputStyle, width: '100%', minHeight: '132px', resize: 'vertical', fontFamily: 'inherit', lineHeight: 1.5 },
+        onChange: (event) => { setInitialPersona(event.target.value) },
+        onBlur: (event) => { void toggleFeature('initialPersona', event.target.value) },
       })),
       h('div', {
         key: 'splash-preview',

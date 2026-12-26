@@ -17,7 +17,7 @@
 
 import { randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -280,6 +280,11 @@ const TOKEN_BUDGET_PROMPT = `## Per-turn token budget
 - The default comes from Settings; use token_limit_set to temporarily override the current turn (tokens=0 disables the limit for this turn), and token_limit_status to read exact usage. The override resets on the next user turn.
 - When usage reaches the limit, the system prompt adds a warning. Finish the current short piece of work, then settle: stop starting new work, report the outcome, and report the turn's token usage. The warning is advisory and does not hard-block the model.`
 
+/** Initial persona behavior and override controls. */
+const INITIAL_PERSONA_PROMPT = `## Initial persona
+- The Settings initialPersona text is captured for a new session at its first turn and appended to that session's system prompt. Existing sessions are not changed retroactively; later settings changes affect only newer sessions.
+- The persona is appended to the existing system prompt and never replaces DSH safety, tool, or workspace rules. Use initial_persona_set to override or clear the current session's persona, and initial_persona_status to inspect it.`
+
 /** Guidance for turning under-specified wishes into an actionable, confirmed request. */
 const WISH_HANDLING_PROMPT = `## Wish handling (许愿)
 A "wish" is when the user has little or no domain knowledge, constraints, or concrete goal and gives only a desired outcome. Treat it as a discovery task, not a fully specified request.
@@ -438,6 +443,11 @@ export const Config = z.object({
     .default(100000)
     .volatile()
     .description('Soft per-user-turn token budget (input + output tokens across all model calls); 0 disables the warning.'),
+  initialPersona: z
+    .string()
+    .default('')
+    .volatile()
+    .description('Initial persona text appended to each NEW session at its first turn; empty disables it.'),
   githubRepository: z
     .string()
     .default('')
@@ -925,6 +935,53 @@ export function apply(ctx, config) {
     tokenTurns.clear()
   }, 'better-dsh: token budget state')
 
+  /** Initial persona snapshots: captured at a new session's first turn. */
+  const initialPersonaSnapshots = loadInitialPersonaSnapshots()
+  const initialPersonaForSession = (sessionId) => String(initialPersonaSnapshots.get(String(sessionId ?? '')) ?? '')
+  const captureInitialPersona = (session, turn) => {
+    if (turn !== 1) return
+    const sessionId = String(session?.id ?? session?.header?.id ?? '')
+    if (sessionId === '' || initialPersonaSnapshots.has(sessionId)) return
+    const persona = String(configValue(config.initialPersona, '') ?? '')
+    initialPersonaSnapshots.set(sessionId, persona)
+    try {
+      saveInitialPersonaSnapshots(initialPersonaSnapshots)
+    } catch (error) {
+      ctx.logger?.warn?.('better-dsh: could not persist initial persona snapshot', error)
+    }
+  }
+  const initialPersonaSectionText = (context) => {
+    const id = context?.session?.id ?? context?.session?.header?.id
+    if (id === undefined || id === null) return ''
+    const persona = initialPersonaForSession(id).trim()
+    return persona.length === 0 ? '' : `## Initial persona\n${persona}`
+  }
+  const initialPersonaStatus = (sessionId) => {
+    const id = String(sessionId ?? '')
+    const hasSnapshot = initialPersonaSnapshots.has(id)
+    const persona = initialPersonaForSession(id)
+    return {
+      ok: true,
+      sessionId: id,
+      persona,
+      hasSnapshot,
+      source: hasSnapshot ? (persona.trim().length > 0 ? 'session' : 'cleared') : 'none',
+      defaultPersona: String(configValue(config.initialPersona, '') ?? ''),
+    }
+  }
+  const setInitialPersona = (sessionId, text) => {
+    const id = String(sessionId ?? '')
+    initialPersonaSnapshots.set(id, String(text ?? ''))
+    let persisted = true
+    try {
+      saveInitialPersonaSnapshots(initialPersonaSnapshots)
+    } catch (error) {
+      persisted = false
+      ctx.logger?.warn?.('better-dsh: could not persist initial persona override', error)
+    }
+    return { ...initialPersonaStatus(id), persisted }
+  }
+
   const tools = [
     defineTool({
       name: 'disk_space',
@@ -1137,6 +1194,30 @@ export function apply(ctx, config) {
         const sessionId = reverseSessionKey(exec)
         if (sessionId === '') throw new Error('token_limit_status requires a session')
         return JSON.stringify(tokenStatusView(tokenStateFor(sessionId)))
+      },
+    }),
+    defineTool({
+      name: 'initial_persona_status',
+      description: 'Read the current session initial persona, whether it has a snapshot, its source (session/cleared/none), and the current Settings default.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const sessionId = reverseSessionKey(exec)
+        if (sessionId === '') throw new Error('initial_persona_status requires a session')
+        return JSON.stringify(initialPersonaStatus(sessionId))
+      },
+    }),
+    defineTool({
+      name: 'initial_persona_set',
+      description: 'Override or clear the initial persona for the CURRENT session only. Pass a non-empty string to append/replace this session persona; pass an empty string to clear it. This does not change the Settings default or other sessions.',
+      parameters: {
+        text: { type: 'string', required: true, description: 'Persona text for this session; empty string clears it' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const sessionId = reverseSessionKey(exec)
+        if (sessionId === '') throw new Error('initial_persona_set requires a session')
+        return JSON.stringify(setInitialPersona(sessionId, args.text))
       },
     }),
     defineTool({
@@ -2374,6 +2455,22 @@ export function apply(ctx, config) {
   if (promptService !== undefined && promptService !== null && typeof promptService.section === 'function') {
     ctx.effect(
       () => promptService.section({
+        name: 'better-dsh.initial-persona-guidance',
+        order: 67,
+        text: INITIAL_PERSONA_PROMPT,
+      }),
+      'better-dsh: initial persona guidance',
+    )
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.initial-persona',
+        order: 68,
+        text: initialPersonaSectionText,
+      }),
+      'better-dsh: initial persona section',
+    )
+    ctx.effect(
+      () => promptService.section({
         name: 'better-dsh.wish-detection',
         order: 69,
         text: WISH_DETECTION_PROMPT,
@@ -2555,6 +2652,7 @@ Never put the GitHub PAT in chat; it is configured in Settings -> Better DSH.`,
       if (sessionId === undefined || sessionId === null) return
       const state = tokenStateFor(sessionId)
       if (event?.type === 'turn/start') {
+        captureInitialPersona(session, event.data?.turn)
         state.turn = event.data?.turn ?? null
         state.used = 0
         state.turnOverride = null
@@ -3371,6 +3469,7 @@ function settingsSnapshot(config) {
     focusUiOnQuestion: configValue(config.focusUiOnQuestion, true) !== false,
     autonomyOutOfContract: String(configValue(config.autonomyOutOfContract, 'low-risk') ?? 'low-risk'),
     tokenLimitPerTurn: Number(configValue(config.tokenLimitPerTurn, 100000) ?? 100000),
+    initialPersona: String(configValue(config.initialPersona, '') ?? ''),
     uiStyleEnabled: configValue(config.uiStyleEnabled, true) !== false,
     startupSplashEnabled: configValue(config.startupSplashEnabled, true) !== false,
     githubRepository: String(configValue(config.githubRepository, '') ?? ''),
@@ -3411,6 +3510,31 @@ async function writeState(state) {
   const file = stateFile()
   await mkdir(dirname(file), { recursive: true })
   await writeFile(file, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
+}
+
+/** File holding the initial-persona snapshot captured for each new session. */
+function personaFile() {
+  return join(stateDirectory(), 'initial-persona.json')
+}
+
+/** Load per-session initial persona snapshots; missing or malformed data is empty. */
+function loadInitialPersonaSnapshots() {
+  try {
+    const raw = JSON.parse(readFileSync(personaFile(), 'utf8'))
+    if (raw !== null && typeof raw === 'object' && raw.sessions !== null && typeof raw.sessions === 'object') {
+      return new Map(Object.entries(raw.sessions).filter(([id, value]) => typeof id === 'string' && typeof value === 'string'))
+    }
+  } catch {
+    // No snapshot yet.
+  }
+  return new Map()
+}
+
+/** Persist per-session initial persona snapshots. */
+function saveInitialPersonaSnapshots(snapshots) {
+  const file = personaFile()
+  mkdirSync(dirname(file), { recursive: true })
+  writeFileSync(file, `${JSON.stringify({ sessions: Object.fromEntries(snapshots) }, null, 2)}\n`, 'utf8')
 }
 
 /** Record one exported or imported session. */
@@ -3690,6 +3814,9 @@ async function saveSettings(ctx, config, patch) {
       throw new SessionSyncError('bad-request', 'tokenLimitPerTurn must be a non-negative integer', 400)
     }
     change.tokenLimitPerTurn = value
+  }
+  if (patch !== null && typeof patch === 'object' && typeof patch.initialPersona === 'string') {
+    change.initialPersona = patch.initialPersona
   }
   if (patch !== null && typeof patch === 'object') {
     for (const key of ['githubRepository', 'githubBranch', 'githubReleaseTag']) {

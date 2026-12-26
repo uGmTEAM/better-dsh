@@ -96,6 +96,12 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - `token_limit_set` 可临时覆盖当前回合阈值（`tokens=0` 关闭本回合警告），下一用户回合恢复设置默认值；`token_limit_status` 读取已用/剩余/有效阈值和警告状态；
 - 只统计当前会话的模型调用；子代理会话不在当前回合汇总内。
 
+### 初始人格
+
+- 设置页 `initialPersona` 为可编辑多行文本，默认空；新会话第一次 `turn/start` 时捕获并追加到该会话系统提示；已有会话不追溯，之后修改设置只影响更新 session；
+- 人格文本是追加段，不覆盖 DSH 的安全、工具和工作区规则；
+- `initial_persona_set` 可覆盖或清空当前会话人格，`initial_persona_status` 读取当前状态；覆盖写入本地 session-sync 状态文件，跨插件重载保留。
+
 ### 游戏感知与定位
 
 - `game_observe`：截图后本地算 dHash、模板匹配、OCR，不把图片发给模型；同 hash/同一区域复用上次分析；只有 `include_image` 或不确定时才把图交给 VLM；
