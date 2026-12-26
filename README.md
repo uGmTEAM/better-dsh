@@ -89,6 +89,13 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - `agent_timer_status`：读取当前会话的计时器状态，支持按 id 查询；`agent_timer_cancel`：取消并移除；
 - 计时器绑定当前 agent/会话，插件重载或重启后清除；不授予任何操作权限，只提供时间上下文。
 
+### 单回合 token 用量警告
+
+- 设置页 `tokenLimitPerTurn` 配置默认阈值（默认 100000，0 = 关闭）；计数口径是当前用户回合内所有模型调用的 `inputTokens + outputTokens` 之和，不重复累加缓存命中字段；
+- 每回合从 `turn/start` 重新计数；达到阈值后通过 `better-dsh.token-budget-warning` 系统提示段警告 agent，要求完成当前短工作后结算、停止新工作并汇报用量；这是软警告，不硬中断；
+- `token_limit_set` 可临时覆盖当前回合阈值（`tokens=0` 关闭本回合警告），下一用户回合恢复设置默认值；`token_limit_status` 读取已用/剩余/有效阈值和警告状态；
+- 只统计当前会话的模型调用；子代理会话不在当前回合汇总内。
+
 ### 游戏感知与定位
 
 - `game_observe`：截图后本地算 dHash、模板匹配、OCR，不把图片发给模型；同 hash/同一区域复用上次分析；只有 `include_image` 或不确定时才把图交给 VLM；

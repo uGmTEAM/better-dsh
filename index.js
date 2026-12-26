@@ -274,6 +274,12 @@ const TIMER_PROMPT = `## Agent timers
 - A timer proactively reminds the agent with elapsed and remaining time and wakes the agent. Reminders arrive every intervalSeconds (default 60) and at expiry; set intervalSeconds=0 for an expiry-only reminder. Use agent_timer_status to read current elapsed/remaining time and agent_timer_cancel to stop a timer.
 - Reuse an existing timer for the same deadline instead of creating duplicates. Timers do not grant permission for any action; they only provide time context.`
 
+/** Soft per-user-turn token budget behavior. */
+const TOKEN_BUDGET_PROMPT = `## Per-turn token budget
+- The token budget is a soft limit for one user turn: it sums inputTokens + outputTokens from every model call in the current turn and resets when the next turn starts. Cached reads are not added separately.
+- The default comes from Settings; use token_limit_set to temporarily override the current turn (tokens=0 disables the limit for this turn), and token_limit_status to read exact usage. The override resets on the next user turn.
+- When usage reaches the limit, the system prompt adds a warning. Finish the current short piece of work, then settle: stop starting new work, report the outcome, and report the turn's token usage. The warning is advisory and does not hard-block the model.`
+
 /** Guidance for turning under-specified wishes into an actionable, confirmed request. */
 const WISH_HANDLING_PROMPT = `## Wish handling (许愿)
 A "wish" is when the user has little or no domain knowledge, constraints, or concrete goal and gives only a desired outcome. Treat it as a discovery task, not a fully specified request.
@@ -427,6 +433,11 @@ export const Config = z.object({
     .default('low-risk')
     .volatile()
     .description('Autonomous-task out-of-contract policy: forbid, low-risk (default), or allow.'),
+  tokenLimitPerTurn: z
+    .number()
+    .default(100000)
+    .volatile()
+    .description('Soft per-user-turn token budget (input + output tokens across all model calls); 0 disables the warning.'),
   githubRepository: z
     .string()
     .default('')
@@ -862,6 +873,58 @@ export function apply(ctx, config) {
     agentTimers.clear()
   }, 'better-dsh: agent timers')
 
+  /** Per-user-turn token accounting and temporary agent overrides. */
+  const tokenTurns = new Map()
+  const tokenStateFor = (sessionId) => {
+    const key = String(sessionId ?? '')
+    let state = tokenTurns.get(key)
+    if (state === undefined) {
+      state = { turn: null, used: 0, turnOverride: null, warningText: null }
+      tokenTurns.set(key, state)
+    }
+    return state
+  }
+  const defaultTokenLimit = () => {
+    const value = Number(configValue(config.tokenLimitPerTurn, 100000))
+    return Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+  }
+  const effectiveTokenLimit = (state) => {
+    if (state.turnOverride !== null) return state.turnOverride
+    return defaultTokenLimit()
+  }
+  const tokenStatusView = (state) => {
+    const limit = effectiveTokenLimit(state)
+    return {
+      ok: true,
+      turn: state.turn,
+      usedTokens: state.used,
+      defaultLimit: defaultTokenLimit(),
+      turnOverride: state.turnOverride,
+      effectiveLimit: limit,
+      remainingTokens: limit > 0 ? Math.max(0, limit - state.used) : null,
+      limitSource: state.turnOverride !== null ? 'turn-override' : (limit > 0 ? 'settings' : 'disabled'),
+      warned: state.warningText !== null,
+      warningActive: state.warningText !== null,
+      warningText: state.warningText,
+    }
+  }
+  const maybeTokenWarn = (session, state) => {
+    if (state.warningText !== null) return
+    const limit = effectiveTokenLimit(state)
+    if (limit <= 0 || state.used < limit) return
+    const sessionId = session?.id ?? session?.header?.id ?? ''
+    state.warningText = `[Token budget warning] This user turn has used ${state.used} of ${limit} tokens (input + output). Finish the current short work now, then settle: stop starting new work and report the outcome and the turn's token usage. This warning is advisory, not a hard block.`
+    ctx.logger?.info?.(`better-dsh: token budget reached for session ${String(sessionId)} (${state.used}/${limit})`)
+  }
+  const tokenBudgetSectionText = (context) => {
+    const id = context?.session?.id ?? context?.session?.header?.id
+    if (id === undefined || id === null) return ''
+    return tokenTurns.get(String(id))?.warningText ?? ''
+  }
+  ctx.effect(() => () => {
+    tokenTurns.clear()
+  }, 'better-dsh: token budget state')
+
   const tools = [
     defineTool({
       name: 'disk_space',
@@ -1038,6 +1101,42 @@ export function apply(ctx, config) {
         record.finishedAt = record.finishedAt ?? Date.now()
         timers.delete(id)
         return JSON.stringify({ ok: true, cancelled: timerView(record) })
+      },
+    }),
+    defineTool({
+      name: 'token_limit_set',
+      description:
+        'Temporarily override the soft per-user-turn token limit for the CURRENT turn. The limit counts inputTokens + outputTokens across all model calls in this turn and resets to the Settings default on the next user turn. Pass tokens=0 to disable the limit for this turn. This does not hard-block the model.',
+      parameters: {
+        tokens: { type: 'number', required: true, description: 'Non-negative integer token limit for the current turn; 0 disables the limit' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const sessionId = reverseSessionKey(exec)
+        if (sessionId === '') throw new Error('token_limit_set requires a session')
+        const tokens = Number(args.tokens)
+        if (!Number.isInteger(tokens) || tokens < 0) throw new Error('tokens must be a non-negative integer')
+        const state = tokenStateFor(sessionId)
+        state.turnOverride = tokens
+        const session = exec.agent?.session
+        if (tokens === 0 || state.used < tokens) {
+          state.warningText = null
+        } else {
+          maybeTokenWarn(session, state)
+        }
+        return JSON.stringify(tokenStatusView(state))
+      },
+    }),
+    defineTool({
+      name: 'token_limit_status',
+      description:
+        'Read the current user turn token usage, effective limit, remaining tokens, temporary override, and warning state. The limit counts inputTokens + outputTokens across all model calls in this turn.',
+      parameters: {},
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const sessionId = reverseSessionKey(exec)
+        if (sessionId === '') throw new Error('token_limit_status requires a session')
+        return JSON.stringify(tokenStatusView(tokenStateFor(sessionId)))
       },
     }),
     defineTool({
@@ -2331,6 +2430,22 @@ export function apply(ctx, config) {
     )
     ctx.effect(
       () => promptService.section({
+        name: 'better-dsh.token-budget',
+        order: 81,
+        text: TOKEN_BUDGET_PROMPT,
+      }),
+      'better-dsh: token budget prompt',
+    )
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.token-budget-warning',
+        order: 82,
+        text: tokenBudgetSectionText,
+      }),
+      'better-dsh: token budget warning section',
+    )
+    ctx.effect(
+      () => promptService.section({
         name: 'better-dsh.app-operations',
         order: 71,
         text: APP_OPERATIONS_PROMPT(join(PLUGIN_ROOT, 'app-operations')),
@@ -2434,6 +2549,38 @@ Never put the GitHub PAT in chat; it is configured in Settings -> Better DSH.`,
       'better-dsh: github upload prompt',
     )
   }
+  ctx.effect(() => ctx.on('session/event', (session, event) => {
+    try {
+      const sessionId = session?.id ?? session?.header?.id
+      if (sessionId === undefined || sessionId === null) return
+      const state = tokenStateFor(sessionId)
+      if (event?.type === 'turn/start') {
+        state.turn = event.data?.turn ?? null
+        state.used = 0
+        state.turnOverride = null
+        state.warningText = null
+        return
+      }
+      if (event?.type === 'assistant/message') {
+        const usage = event.data?.usage
+        if (usage === undefined || usage === null) return
+        const input = Number(usage.inputTokens)
+        const output = Number(usage.outputTokens)
+        let delta = (Number.isFinite(input) && input > 0 ? input : 0)
+          + (Number.isFinite(output) && output > 0 ? output : 0)
+        if (delta === 0) {
+          const total = Number(usage.totalTokens)
+          if (Number.isFinite(total) && total > 0) delta = total
+        }
+        if (delta > 0) {
+          state.used += delta
+          maybeTokenWarn(session, state)
+        }
+      }
+    } catch (error) {
+      ctx.logger?.warn?.('better-dsh: token budget accounting failed', error)
+    }
+  }), 'better-dsh: token budget accounting')
   if (computerEnabled && !computerProviderConflict) {
     if (computerUseService !== undefined && computerUseService !== null && typeof computerUseService.register === 'function') {
       ctx.effect(
@@ -3223,6 +3370,7 @@ function settingsSnapshot(config) {
     coexistWithNativeCua: configValue(config.coexistWithNativeCua, true) !== false,
     focusUiOnQuestion: configValue(config.focusUiOnQuestion, true) !== false,
     autonomyOutOfContract: String(configValue(config.autonomyOutOfContract, 'low-risk') ?? 'low-risk'),
+    tokenLimitPerTurn: Number(configValue(config.tokenLimitPerTurn, 100000) ?? 100000),
     uiStyleEnabled: configValue(config.uiStyleEnabled, true) !== false,
     startupSplashEnabled: configValue(config.startupSplashEnabled, true) !== false,
     githubRepository: String(configValue(config.githubRepository, '') ?? ''),
@@ -3535,6 +3683,13 @@ async function saveSettings(ctx, config, patch) {
       throw new SessionSyncError('bad-request', 'autonomyOutOfContract must be forbid, low-risk or allow', 400)
     }
     change.autonomyOutOfContract = value
+  }
+  if (patch !== null && typeof patch === 'object' && typeof patch.tokenLimitPerTurn === 'number') {
+    const value = patch.tokenLimitPerTurn
+    if (!Number.isInteger(value) || value < 0) {
+      throw new SessionSyncError('bad-request', 'tokenLimitPerTurn must be a non-negative integer', 400)
+    }
+    change.tokenLimitPerTurn = value
   }
   if (patch !== null && typeof patch === 'object') {
     for (const key of ['githubRepository', 'githubBranch', 'githubReleaseTag']) {

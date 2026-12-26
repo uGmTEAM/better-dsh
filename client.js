@@ -117,6 +117,8 @@ window.__ModuleLoader__.load({
       'settings.autonomyOutOfContractLow': '低风险允许越界',
       'settings.autonomyOutOfContractAllow': '完全允许越界',
       'settings.autonomyOutOfContractForbid': '禁止越界',
+      'settings.tokenLimitPerTurn': '单回合 token 警告阈值',
+      'settings.tokenLimitPerTurnHint': '单个用户回合内所有模型调用的 input+output tokens 合计；达到后警告 agent 收尾并结算。0 = 关闭。',
       'settings.featureUiStyle': '暖色界面风格',
       'settings.featureUiStyleHint': '应用 Better DSH 的暖黄色 Identity Gate 主题；关闭后恢复 DSH 默认配色。',
       'settings.featureSplash': '启动动画',
@@ -281,6 +283,8 @@ window.__ModuleLoader__.load({
       'settings.autonomyOutOfContractLow': 'Low-risk allowed',
       'settings.autonomyOutOfContractAllow': 'Allow out of contract',
       'settings.autonomyOutOfContractForbid': 'Forbid out of contract',
+      'settings.tokenLimitPerTurn': 'Per-turn token warning threshold',
+      'settings.tokenLimitPerTurnHint': 'Soft limit for input + output tokens across all model calls in one user turn; when reached, the agent is warned to finish and settle. 0 disables.',
       'settings.featureUiStyle': 'Warm interface palette',
       'settings.featureUiStyleHint': 'Apply the Better DSH warm Identity Gate theme; turn off to use the default DSH colors.',
       'settings.featureSplash': 'Startup animation',
@@ -2011,6 +2015,7 @@ window.__ModuleLoader__.load({
     function SettingsSection({ t, pickDirectory, refreshManaged, managed, features, openDelete }) {
       const [loading, setLoading] = useState(true)
       const [importRoot, setImportRoot] = useState('')
+      const [tokenLimit, setTokenLimit] = useState('100000')
       const [defaultRoot, setDefaultRoot] = useState('')
       const [effective, setEffective] = useState('')
       const [includeDefault, setIncludeDefault] = useState(true)
@@ -2043,6 +2048,7 @@ window.__ModuleLoader__.load({
       const applySnapshot = (value) => {
         if (value === undefined || value === null) return
         setImportRoot(typeof value.importRoot === 'string' ? value.importRoot : '')
+        setTokenLimit(String(Number.isFinite(value.tokenLimitPerTurn) ? value.tokenLimitPerTurn : 100000))
         setDefaultRoot(typeof value.defaultImportRoot === 'string' ? value.defaultImportRoot : '')
         setEffective(typeof value.effectiveImportRoot === 'string' ? value.effectiveImportRoot : '')
         setIncludeDefault(value.includeWorkspaceByDefault !== false)
@@ -2260,6 +2266,33 @@ window.__ModuleLoader__.load({
       h('option', { value: 'allow' }, t('settings.autonomyOutOfContractAllow')),
       ),
       ),
+      h('div', {
+        key: 'token-limit-per-turn',
+        style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' },
+      },
+      h('div', null,
+        h('div', { style: labelStyle }, t('settings.tokenLimitPerTurn')),
+        h('p', { style: { ...hintStyle, marginTop: '4px' } }, t('settings.tokenLimitPerTurnHint')),
+      ),
+      h('input', {
+        type: 'number',
+        min: 0,
+        step: 1000,
+        value: tokenLimit,
+        style: { ...inputStyle, width: '140px' },
+        onChange: (event) => { setTokenLimit(event.target.value) },
+        onBlur: (event) => {
+          const value = Math.floor(Number(event.target.value))
+          if (Number.isFinite(value) && value >= 0) {
+            void toggleFeature('tokenLimitPerTurn', value)
+          } else {
+            setTokenLimit(String(featureSnapshot.tokenLimitPerTurn ?? 100000))
+          }
+        },
+        onKeyDown: (event) => {
+          if (event.key === 'Enter') event.currentTarget.blur()
+        },
+      })),
       h('div', {
         key: 'splash-preview',
         style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' },
