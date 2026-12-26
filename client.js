@@ -37,6 +37,7 @@ window.__ModuleLoader__.load({
       'import.run': '导入',
       'import.busy': '正在导入…',
       'import.done': '已导入会话 {id}。',
+      'import.doneMany': '已通过官方导入器导入 {count} 个会话。',
       'import.files': '已还原 {files} 个工作区文件。',
       'import.workspace': '独立工作区：{path}',
       'import.refresh': '会话列表已刷新；如未出现，请刷新页面。',
@@ -200,6 +201,7 @@ window.__ModuleLoader__.load({
       'import.run': 'Import',
       'import.busy': 'Importing…',
       'import.done': 'Imported as session {id}.',
+      'import.doneMany': 'Imported {count} sessions through the official importer.',
       'import.files': 'Restored {files} workspace files.',
       'import.workspace': 'Own workspace: {path}',
       'import.refresh': 'The session list was refreshed; reload the page if it does not appear.',
@@ -1836,7 +1838,9 @@ window.__ModuleLoader__.load({
       }, phase === 'done' && result !== null
         ? h('div', { style: bodyStyle },
           h('div', { style: resultBoxStyle },
-            h('div', null, t('import.done', { id: result.sessionId })),
+            h('div', null, result.sourceFormat === 'deepseek-chat-export' && (result.importedCount ?? 0) > 1
+              ? t('import.doneMany', { count: String(result.importedCount) })
+              : t('import.done', { id: result.sessionId })),
             result.filesWritten > 0
               ? h('div', { style: { marginTop: 6 } }, t('import.files', { files: String(result.filesWritten) }))
               : null,

@@ -31,7 +31,9 @@ import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import { createZip, readZip } from './zip.js'
 import {
   AttachmentArchiveError,
+  attachmentKey,
   auditSessionAttachments,
+  collectImageRefs,
   exportSessionAttachments,
   restoreSessionAttachments,
 } from './attachments-archive.js'
@@ -1170,7 +1172,7 @@ export function apply(ctx, config) {
     defineTool({
       name: 'session_sync_import',
       description:
-        'Import one .zip archive exported by session_sync_export as a NEW local session in its own workspace at the configured import root. Image attachments are restored when present; missing images are replaced with explicit text placeholders instead of dangling references. Legacy .dshsync JSON files are still accepted. The imported workspace starts empty when the archive carries no workspace files. Returns the new session id, working directory and attachment counts.',
+        'Import a .zip: a Better DSH session_sync export, an official DSH session-log export (session[.vN].jsonl + media), or an official DeepSeek chat export (deepseek_data-*.zip). The official DeepSeek format is delegated to the mounted official importer; a new workspace is created and it may return multiple sessionIds. Existing Better DSH exports and legacy .dshsync JSON remain supported. Image attachments are restored when present; missing images become text placeholders. Returns the new session id(s), working directory and counts.',
       parameters: {
         path: { type: 'string', required: true, description: 'Absolute path of the .zip archive to import' },
       },
@@ -2834,6 +2836,183 @@ function isZip(bytes) {
     && (bytes[2] === 0x03 || bytes[2] === 0x05 || bytes[2] === 0x07)
 }
 
+/** Detect an official DeepSeek chat export (`deepseek_data-*.zip`). */
+function isOfficialDeepseekChatExport(entries) {
+  const names = new Set(entries.map(entry => entry.name))
+  return names.has('manifest.json') && names.has('chat_session_index.json')
+}
+
+/**
+ * Convert the root session log from an official DSH session-log export
+ * (`session[.vN].jsonl` + `media/...`) into the plugin's in-memory archive.
+ */
+function parseOfficialDshSessionExport(entries) {
+  const sessionEntry = entries.find(entry => /^session(?:\.v\d+)?\.jsonl$/.test(entry.name))
+  if (sessionEntry === undefined) return undefined
+  let lines
+  try {
+    lines = sessionEntry.data.toString('utf8').split(/\r?\n/).filter(line => line.trim().length > 0)
+  } catch {
+    throw new SessionSyncError('bad-archive', 'official session log is not readable text', 400)
+  }
+  if (lines.length === 0) throw new SessionSyncError('bad-archive', 'official session log is empty', 400)
+  let headerLine
+  let events
+  try {
+    headerLine = JSON.parse(lines[0])
+    events = lines.slice(1).map(line => JSON.parse(line))
+  } catch {
+    throw new SessionSyncError('bad-archive', 'official session log is not valid JSONL', 400)
+  }
+  if (headerLine === null || typeof headerLine !== 'object' || headerLine.type !== 'session') {
+    throw new SessionSyncError('bad-archive', 'official session log has no session header', 400)
+  }
+  const header = { ...headerLine }
+  delete header.type
+  const extensions = {
+    'image/png': 'png',
+    'image/jpeg': 'jpg',
+    'image/webp': 'webp',
+    'image/gif': 'gif',
+  }
+  const mediaTypes = new Map()
+  for (const entry of entries) {
+    if (entry.name.startsWith('media/')) mediaTypes.set(entry.name, entry.data)
+  }
+  const manifest = []
+  for (const ref of collectImageRefs(events).values()) {
+    const extension = extensions[ref.mediaType]
+    if (extension === undefined) continue
+    const path = `media/${String(ref.attachmentId)}.${extension}`
+    if (!mediaTypes.has(path)) continue
+    manifest.push({ key: attachmentKey(ref), path, ref })
+  }
+  return {
+    archive: {
+      format: FORMAT,
+      version: FORMAT_VERSION,
+      session: { header, events },
+      attachments: manifest,
+      workspace: { included: false },
+    },
+    attachmentEntries: mediaTypes,
+  }
+}
+
+/**
+ * Delegate an official DeepSeek chat export to the mounted official importer
+ * route, preserving its full format mapping instead of reimplementing it.
+ */
+async function importOfficialDeepseekChatExport(ctx, config, input, signal) {
+  const connection = ctx.get('connection')
+  const registry = ctx.get('workspaceRegistry')
+  if (connection === undefined || connection === null || typeof connection.createSharedFetchHandler !== 'function') {
+    throw new SessionSyncError('unavailable', 'the DSH connection service is unavailable', 503)
+  }
+  if (registry === undefined || registry === null || typeof registry.create !== 'function') {
+    throw new SessionSyncError('unavailable', 'the workspace registry is unavailable', 503)
+  }
+  const suffix = `${stamp()}-${randomUUID().slice(0, 4)}`
+  const targetDir = join(effectiveImportRoot(config), `imported-deepseek-${suffix}`)
+  await mkdir(targetDir, { recursive: true })
+  const workspace = await registry.create(targetDir, 'DeepSeek 导入')
+  const handler = connection.createSharedFetchHandler('/api')
+  const request = new Request(
+    `http://localhost/api/deepseek-chat-import/archive?workspaceId=${encodeURIComponent(String(workspace.id))}`,
+    {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: input,
+      signal,
+    },
+  )
+  const cleanup = async () => {
+    try {
+      await registry.delete?.(workspace.id)
+    } catch {
+      // Best-effort cleanup of the empty test/import workspace.
+    }
+    try {
+      await rm(targetDir, { recursive: true, force: true })
+    } catch {
+      // The directory is retained when it cannot be removed.
+    }
+  }
+  let response
+  try {
+    response = await handler.fetch(request, connection.browserPeer)
+  } catch (error) {
+    await cleanup()
+    throw error
+  }
+  const text = await response.text()
+  let outcome
+  for (const line of text.split(/\r?\n/)) {
+    if (line.trim().length === 0) continue
+    try {
+      const parsed = JSON.parse(line)
+      if (parsed?.type === 'outcome') outcome = parsed.outcome
+    } catch {
+      // Non-protocol output is reported below.
+    }
+  }
+  if (!response.ok || outcome === undefined) {
+    let message = text.trim().slice(0, 500)
+    try {
+      const parsed = JSON.parse(text)
+      if (typeof parsed?.message === 'string') message = parsed.message
+    } catch {
+      // Keep the bounded response text.
+    }
+    await cleanup()
+    throw new SessionSyncError(
+      'official-import-failed',
+      response.status === 404
+        ? 'the official DeepSeek importer is not mounted in this profile; enable its Import DeepSeek chats feature'
+        : `official DeepSeek importer failed (HTTP ${response.status}): ${message || 'no outcome'}`,
+      400,
+    )
+  }
+  if (outcome.ok !== true) {
+    const error = outcome.error ?? {}
+    await cleanup()
+    throw new SessionSyncError(
+      'official-import-failed',
+      `${String(error.reason ?? 'unknown')}: ${String(error.message ?? 'official DeepSeek import failed')}`,
+      400,
+    )
+  }
+  const value = outcome.value ?? {}
+  const sessionIds = Array.isArray(value.sessionIds) ? value.sessionIds.map(String) : []
+  for (const sessionId of sessionIds) {
+    try {
+      await recordManaged('imported', sessionId, { cwd: value.workspacePath })
+    } catch (error) {
+      ctx.logger?.warn?.(`session-sync: could not record official imported session ${sessionId}: ${error?.message ?? String(error)}`)
+    }
+  }
+  return {
+    ok: true,
+    sourceFormat: 'deepseek-chat-export',
+    sessionId: sessionIds[0] ?? null,
+    sessionIds,
+    importedCount: sessionIds.length,
+    cwd: value.workspacePath,
+    workspaceId: value.workspaceId,
+    workspaceAttached: true,
+    workspaceIncluded: false,
+    filesWritten: 0,
+    bytesWritten: 0,
+    attachmentsImported: 0,
+    attachmentsAlreadyPresent: 0,
+    attachmentsMissing: 0,
+    imagesReplaced: 0,
+    conversationCount: value.conversationCount,
+    omittedByLimit: value.omittedByLimit,
+    skipped: value.skipped,
+  }
+}
+
 /**
  * Import one archive as a new stored session in its own workspace.
  * @param {object} ctx - host context.
@@ -2846,6 +3025,7 @@ async function importArchive(ctx, config, bytes, signal) {
   let archive
   let workspaceFiles
   let attachmentEntries = new Map()
+  let sourceFormat = 'dsh-session-sync'
   if (isZip(input)) {
     let entries
     try {
@@ -2855,21 +3035,32 @@ async function importArchive(ctx, config, bytes, signal) {
     }
     const sessionEntry = entries.find((entry) => entry.name === 'session.json')
     if (sessionEntry === undefined) {
-      throw new SessionSyncError('bad-archive', 'the zip has no session.json', 400)
+      if (isOfficialDeepseekChatExport(entries)) {
+        return importOfficialDeepseekChatExport(ctx, config, input, signal)
+      }
+      const official = parseOfficialDshSessionExport(entries)
+      if (official === undefined) {
+        throw new SessionSyncError('bad-archive', 'the zip has no session.json and is not a recognized official DSH/DeepSeek export', 400)
+      }
+      archive = official.archive
+      attachmentEntries = official.attachmentEntries
+      workspaceFiles = []
+      sourceFormat = 'official-dsh-session'
+    } else {
+      try {
+        archive = JSON.parse(sessionEntry.data.toString('utf8'))
+      } catch {
+        throw new SessionSyncError('bad-archive', 'session.json is not valid JSON', 400)
+      }
+      workspaceFiles = entries
+        .filter((entry) => entry.name.startsWith('workspace/'))
+        .map((entry) => ({ path: entry.name.slice('workspace/'.length), data: entry.data }))
+      attachmentEntries = new Map(
+        entries
+          .filter((entry) => entry.name.startsWith('attachments/'))
+          .map((entry) => [entry.name, entry.data]),
+      )
     }
-    try {
-      archive = JSON.parse(sessionEntry.data.toString('utf8'))
-    } catch {
-      throw new SessionSyncError('bad-archive', 'session.json is not valid JSON', 400)
-    }
-    workspaceFiles = entries
-      .filter((entry) => entry.name.startsWith('workspace/'))
-      .map((entry) => ({ path: entry.name.slice('workspace/'.length), data: entry.data }))
-    attachmentEntries = new Map(
-      entries
-        .filter((entry) => entry.name.startsWith('attachments/'))
-        .map((entry) => [entry.name, entry.data]),
-    )
   } else {
     try {
       archive = JSON.parse(new TextDecoder().decode(input))
@@ -2980,6 +3171,7 @@ async function importArchive(ctx, config, bytes, signal) {
 
   return {
     ok: true,
+    sourceFormat,
     sessionId: newId,
     title,
     cwd: targetDir,

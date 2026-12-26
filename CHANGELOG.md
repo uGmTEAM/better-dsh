@@ -1,3 +1,10 @@
+## 1.4.0 - 2026-12-26
+
+### Added
+
+- Official DSH session-log export import: `session_sync_import` now recognizes official `session[.vN].jsonl` + `media/` archives. The root session is imported into a new independent workspace; subagent logs and generic file bodies are not expanded.
+- Official DeepSeek chat export import: `deepseek_data-*.zip` (manifest v3 + chat index) is detected and delegated to the mounted official `deepseek-chat-import` route. It creates a new workspace and can return multiple `sessionIds`; the UI reports multi-session imports.
+- Existing plugin `session.json` archives and legacy `.dshsync` files remain supported.
 ## 1.3.1 - 2026-12-25
 
 ### Fixed
@@ -67,8 +74,8 @@
 
 ### Added
 
-- Built-in agent preset `wish` (闂傚倸鍊搁崐宄懊归崶褏鏆﹂柛顭戝亝閸欏繒鈧娲栧ú銊╂儗閸℃ぜ鈧帒顫濋敐鍛婵°倗濮烽崑娑⑺囬悽绋挎瀬闁瑰墽绮崑鎰版煠绾板崬澧绘俊鑼厴濮婄粯鎷呴挊澶婃優闂佸摜濮甸崝妤呭焵椤掍浇澹橀柣妤佹崌楠炲啴濮€閵堝棗浜楅柟鑹版彧缁茶偐妲愬鍫熺厽閹兼番鍊ゅ鎰箾閸欏澧悡銈夋煏婵炵偓鏉洪柍?, set as the default for new sessions. It carries the full wish-handling standard in its persona suffix. Other presets only run a lightweight wish detector that asks whether to switch mode or apply the wish standard.
-- Protected reverse-engineering tools: `reverse_unlock`, `reverse_info`, `reverse_strings`, `reverse_decompile`, and `reverse_open`. A session unlocks once after the user provides the fixed disabled_protect password, confirms developer authorization, accepts the risk, and types 闂傚倸鍊搁崐鎼佸磹妞嬪海鐭嗗〒姘ｅ亾妤犵偛顦甸弫鎾绘偐閸愯弓鐢婚梻渚€娼ч敍蹇涘川椤栨粌甯梻鍌欑閹诧繝骞愰悜鑺ュ€块柨鏇炲亰缂嶆牠鏌￠崶鈺佹瀭濞存粍绮撻悡顐﹀炊閵婏箑闉嶅銈冨劤閸嬨倝骞? The plugin stores only the SHA-256 digest of the fixed password.
+- Built-in agent preset `wish` (闂傚倸鍊搁崐鎼佸磹瀹勬噴褰掑炊瑜忛弳锕傛煕椤垵浜濋柛娆忕箳閳ь剝顫夊ú鏍洪妸鈺傚剹闁糕剝銇滈埀顒佸笒椤繈鏁愰崨顒€顥氬┑掳鍊楁慨鐑藉磻濞戔懞鍥偨缁嬫寧鐎梺鐟板⒔缁垶宕戦幇鐗堢厾缁炬澘宕晶缁樹繆閼碱剙鍘存慨濠勭帛閹峰懘鎸婃径濠冨劒闂備礁鎽滄慨鐢稿礉濡ゅ懎鐒垫い鎺嶆祰婢规﹢鏌ｅΔ浣瑰磳妤犵偛鍟存慨鈧柕鍫濇娴滄鏌熼懝鐗堝涧缂佽尪鍋愬Σ鎰煥閸喓鍘介柟鍏肩暘閸娿倕顭囬幇顓犵闁告瑥顦辨晶顏堟偂閵堝鐓忓┑鐐靛亾閺夋椽鏌?, set as the default for new sessions. It carries the full wish-handling standard in its persona suffix. Other presets only run a lightweight wish detector that asks whether to switch mode or apply the wish standard.
+- Protected reverse-engineering tools: `reverse_unlock`, `reverse_info`, `reverse_strings`, `reverse_decompile`, and `reverse_open`. A session unlocks once after the user provides the fixed disabled_protect password, confirms developer authorization, accepts the risk, and types 闂傚倸鍊搁崐鎼佸磹閹间礁纾瑰瀣捣閻棗銆掑锝呬壕濡ょ姷鍋涢ˇ鐢稿极閹剧粯鍋愰柛鎰紦閻㈠姊绘笟鈧褔鏁嶈箛娑樺窛妞ゆ牗绮岀敮顒勬⒒閸屾瑧顦﹂柟璇х節楠炴劙鎮滈懞銉モ偓鍧楁煥閺囩偛浜扮紓宥嗙墵閺岋繝宕堕埡浣圭€繛瀛樼矋缁捇鎮￠锕€鐐婇柕濠忕畱闂夊秴顪冮妶鍐ㄥ姢闁稿鍊濋獮? The plugin stores only the SHA-256 digest of the fixed password.
 - `reverse_info` includes Detect It Easy when available and a built-in read-only PE header/section/entropy fallback; `reverse_decompile` uses ILSpyCmd (or dnSpy.Console); `reverse_open` targets ExeInfo PE, dnSpy, x64dbg/x32dbg, ILSpy, Resource Hacker, and HxD when installed.
 - Reverse-tool install hints and per-session unlock state; tools are installed outside the plugin under `~/.dsh/tools/reverse` (override with `DSH_REVERSE_TOOLS`).
 
@@ -99,7 +106,7 @@
 - Desktop observer boxes (`observer_box_add/remove/list/clear`, `observer_observe`): click-through topmost overlay, AI-set name at top-left, multi-box, TTL, optional template relocalization, fixed mode (`auto_relocate:false`), crop/state observation; screenshots hide the overlay.
 - Window-relative observer anchors: `observer_box_add` accepts a `window` anchor (hwnd or process/title fallback, DWM-frame or client-area space); window moves follow Win32 geometry with no screenshot, `observer_observe{mode:"position"}` reports coordinates without an image, and resize uses template vision (`resize:"vision"`) or optional ratio/fixed behavior. Minimized windows hide their boxes. Full observer toolchain is injected into the session prompt.
 - Card-game guidance and masked templates: templates accept `maskPath` (white = visible, black = ignored) for partially occluded cards; observer boxes carry masks for relocalization. The prompt defines a card fallback chain (rank/suit/cost/frame -> art template -> name OCR -> slot/deck context) and requires candidates/asking instead of guessing when a card has no name or is covered.
-- Turn undo: a pre-turn workspace snapshot and a "闂傚倸鍊搁崐鎼佸磹閹间礁纾瑰瀣椤愯姤鎱ㄥΟ鎸庣【闁绘帒鐏氶妵鍕箳瀹ュ牆鍘￠梺瀹犳椤︾敻骞冨Δ鈧～婵嬵敆閸曨偄鍙婇梻浣告惈閺堫剛绮欓幒鏃€宕叉繝闈涱儏缁€鍐煃閸濆嫬鏋ゆ俊宸墴濮婅櫣绱掑Ο璇茶敿闂佺锕ョ换鍫濐嚕婵犳艾鐏抽柟棰佺閹垿鏌熼懖鈺勊夐柍褜鍓欑壕顓㈩敊閹扮増鈷戦悹鍥ㄥ絻椤掋垽鏌よぐ鎺旂暫閽樻繂霉閸忓吋缍戝鍛存⒑閸涘﹥澶勯柛銊﹀缁骞庨懞銉у幍闁诲孩绋掗…鍥╃不閺嶃劎绠鹃柛顐ｇ箘閸╋絾鎱? button beside the latest user message copy action. It restores files, then opens a fork before that message; the original session is kept. Only the latest turn is retained.
+- Turn undo: a pre-turn workspace snapshot and a "闂傚倸鍊搁崐鎼佸磹閹间礁纾归柟闂寸绾剧懓顪冪€ｎ亜顒㈡い鎰Г閹便劌螣閹稿海銆愰梺缁樺笒閻忔岸濡甸崟顖氱鐎广儱鐗嗛崢锟犳⒑鐎圭姵顥夋い锔炬暬楠炲啫螖閳ь剟锝炲┑瀣垫晢闁告洦鍋勯崣濠囨⒒娴ｅ憡鎯堥柡鍫墰缁瑩骞掗弮鈧畷鍙夌節闂堟侗鍎忕紒鈧崘顔界厓闁告繂瀚弸銈嗕繆瀹割喖澧存慨濠呮缁辨帒螣鐠囪尪鏁块梻浣侯焾閿曘儳鎹㈤崼婵愬殨濠电姵鑹鹃悘鎶芥煙妫颁胶顦﹂柟顔藉灴閺岀喖鎳栭埡鍕婂鏌嶈閸撴瑧澹曢銏╂晩闁规壆澧楅埛鎴︽偣閸ャ劌绲绘い鎺嬪灲閺屻倛銇愰幒鏃傛毇闁芥ɑ绻傞湁闁稿繐鍚嬬紞鎴濐浖閸涘瓨鈷戦柛娑橈攻婢跺嫰鏌涢妸锕€顥嬬紒顔碱煼楠炲酣鎳為妷褍骞嶉梺璇插缁嬫帡鈥﹂崶鈺冧笉闁哄秲鍔庣粻楣冩煕椤愶絿绠橀柛鈺嬬稻閹? button beside the latest user message copy action. It restores files, then opens a fork before that message; the original session is kept. Only the latest turn is retained.
 - Whole-shell warm yellow identity-gate palette via `theme.overrideTokens`, with light and dark variants.
 - Export now carries referenced image attachments under `attachments/` plus an `attachments` manifest in `session.json`.
 - Import restores attachment objects into the local store and rewrites image references to the new refs.

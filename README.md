@@ -10,6 +10,9 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 - 导入后作为独立会话和独立工作区出现，可直接续聊；图片附件会恢复到本地附件库；缺失时会明确降级为 `[image unavailable: ...]` 文本，不会留下悬空引用。
 - 支持设置导入根目录、默认打包工作区、受管会话删除和会话体检；
 - 旧 `.dshsync` 文件仍可导入。
+- 兼容官方 DSH 会话日志导出：读取 `session[.vN].jsonl` 和 `media/`；导入根会话到新工作区，子代理日志不展开，工作区文件为空；
+- 兼容官方 DeepSeek 聊天导出：检测 `deepseek_data-*.zip`（`manifest.json` + `chat_session_index.json`）后，调用当前 profile 已挂载的官方导入路由；在新工作区创建会话，支持多会话结果。若官方导入器未挂载会明确报错；
+- 插件导入仍受 `maxArchiveBytes` 限制；官方 DeepSeek 5 GiB 导出如果超过该限制，需要调大设置或直接使用官方导入入口。
 
 ### 本轮撤回
 
