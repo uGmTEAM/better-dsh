@@ -1282,7 +1282,7 @@ export function apply(ctx, config) {
     defineTool({
       name: 'session_sync_delete',
       description:
-        'Delete one session that session_sync_export or session_sync_import touched: removes its stored log, its import workspace registration, and other workspace membership. Requires deletion to be enabled in Settings → Better DSH. The imported workspace folder is kept on disk.',
+        'Delete one session that session_sync_export or session_sync_import touched: removes its stored log first, then its import workspace registration and other workspace membership. A live/resident session is refused (close it or restart DSH first) so the workspace is never removed while the session remains ungrouped. Requires deletion to be enabled. The imported workspace folder is kept on disk.',
       parameters: {
         sessionId: { type: 'string', required: true, description: 'Managed session id to delete' },
       },
@@ -3392,8 +3392,12 @@ async function deleteManagedSession(ctx, config, rawSessionId, signal) {
   }
   const agents = ctx.get('agents')
   const agent = agents === undefined ? undefined : agents.get(sessionId)
-  if (agent !== undefined && agent !== null && agent.status === 'running') {
-    throw new SessionSyncError('session-live', 'this session is running; stop it before deleting', 409)
+  const liveSession = ctx.get('sessions')?.get?.(sessionId)
+  if (agent !== undefined && agent !== null) {
+    throw new SessionSyncError('session-live', 'this session is still open/resident in DSH; close it or restart DSH before deleting. The workspace was not removed.', 409)
+  }
+  if (liveSession !== undefined && liveSession !== null) {
+    throw new SessionSyncError('session-live', 'this session is still live in DSH; close it or restart DSH before deleting. The workspace was not removed.', 409)
   }
   const persistence = ctx.get('sessionPersistence')
   let location
@@ -3413,7 +3417,14 @@ async function deleteManagedSession(ctx, config, rawSessionId, signal) {
   if (!isSessionDirectory(directory)) {
     throw new SessionSyncError('unsafe-path', 'refusing to delete an unexpected storage directory', 409)
   }
+  // Remove the session log first. If this fails, leave the workspace intact so
+  // the session cannot silently fall into "Ungrouped" while its files remain.
+  await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  if (existsSync(directory)) {
+    throw new SessionSyncError('delete-incomplete', 'the session log directory is still present; workspace membership was left unchanged', 409)
+  }
   let removedWorkspace = false
+  let workspaceCleanupError
   const registry = ctx.get('workspaceRegistry')
   if (registry !== undefined) {
     for (const workspace of [...registry.list()]) {
@@ -3430,14 +3441,21 @@ async function deleteManagedSession(ctx, config, rawSessionId, signal) {
           await workspace.detachSession(sessionId)
         }
       } catch (error) {
+        workspaceCleanupError = String(error?.message ?? error)
         ctx.logger?.warn?.(`session-sync: workspace cleanup failed for ${workspace.id}: ${error?.message ?? String(error)}`)
       }
     }
   }
-  await rm(directory, { recursive: true, force: true })
   await forgetManaged(sessionId)
   lastCorrupt.delete(sessionId)
-  return { ok: true, sessionId, removedWorkspace, folderKept: removedWorkspace, path: directory }
+  return {
+    ok: true,
+    sessionId,
+    removedWorkspace,
+    folderKept: removedWorkspace,
+    path: directory,
+    ...(workspaceCleanupError === undefined ? {} : { workspaceCleanupError }),
+  }
 }
 
 /** Whether a directory sits directly under a sessions store (`.../sessions/<project>/<id>`). */
