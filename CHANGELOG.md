@@ -1,3 +1,12 @@
+## 1.8.0 - 2026-12-27
+
+### Added
+
+- Multi-session groups: explicit create/join/leave/list, labelled bidirectional messages (sender agent + sessionId), inbox/history, and access to another member's recent conversation context.
+- Group shared workspace and shared task board; existing session working directories are unchanged.
+- Group lead orchestration: `session_group_spawn` creates a child session in the group workspace, joins it as a child, assigns a task, and wakes it.
+- Group messages can wake idle target sessions through follow-up delivery; `wake=false` leaves them in the inbox. Message loops are discouraged in the group prompt.
+
 ## 1.7.0 - 2026-12-27
 
 ### Added

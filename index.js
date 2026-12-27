@@ -38,6 +38,7 @@ import {
   restoreSessionAttachments,
 } from './attachments-archive.js'
 import { createUndoManager, UndoError } from './undo.js'
+import { createGroupStore } from './session-groups.js'
 import { recordAppOperation } from './app-operations.js'
 import { uploadPluginToGitHub } from './github.js'
 import {
@@ -293,6 +294,13 @@ const SESSION_SYNC_PROMPT = `## Session sync
 - A loose export (\`looseWorkspace=true\`) writes session records plus \`workspace-index.json\` but does not pack the workspace files. Its result exposes the original workspace directory; tell the user that this directory must be carried separately.
 - Importing a loose archive requires \`workspacePath\` pointing at the copied workspace directory on this machine. If the workspace folder is missing or the index does not match, the tool fails with a clear error: report the missing directory/files to the user and ask for the correct copied workspace. Do not silently create an empty workspace or continue as if the workspace were complete.`
 
+/** Multi-session group guidance. */
+const SESSION_GROUPS_PROMPT = `## Multi-session groups
+- Groups are joined explicitly: use \`session_group\` with action create/join/leave/list/info. Only members of the same group may exchange messages or read each other's context.
+- A message is always labelled with the sending agent and its sessionId. Sending with \`wake=true\` (default) wakes other members when needed; use \`wake=false\` to leave a message in their inbox. Do not auto-reply to every broadcast; reply only when action is needed.
+- Every group has a shared task board (\`session_group_task\`) and a shared workspace path; existing session working directories are never changed. Write collaboration files in the group workspace.
+- The group lead can create a child session with \`session_group_spawn\`. The child runs in the group workspace, receives the assigned task and can message the group.`
+
 /** Guidance for turning under-specified wishes into an actionable, confirmed request. */
 const WISH_HANDLING_PROMPT = `## Wish handling (许愿)
 A "wish" is when the user has little or no domain knowledge, constraints, or concrete goal and gives only a desired outcome. Treat it as a discovery task, not a fully specified request.
@@ -513,6 +521,114 @@ class SessionSyncError extends Error {
  */
 export function apply(ctx, config) {
   const undoManager = createUndoManager(ctx, config)
+  const groupStore = createGroupStore(stateDirectory())
+  const ownedAgentHandles = new Map()
+  ctx.effect(() => () => {
+    for (const handle of ownedAgentHandles.values()) void handle.dispose()
+    ownedAgentHandles.clear()
+  }, 'better-dsh: multi-session owned agents')
+
+  const agentLabel = (agent) => {
+    let title = ''
+    try {
+      title = titleOf(agent?.session?.snapshotEvents?.() ?? [])
+    } catch {
+      title = ''
+    }
+    const id = String(agent?.id ?? '')
+    return (title.trim() || `agent-${id.slice(0, 8)}`).slice(0, 120)
+  }
+  const ownAgentHandle = (sessionId, handle) => {
+    const id = String(sessionId)
+    ownedAgentHandles.set(id, handle)
+    void handle.agent.whenIdle()
+      .then(() => {
+        if (ownedAgentHandles.get(id) === handle) ownedAgentHandles.delete(id)
+        return handle.dispose()
+      })
+      .catch(() => {})
+  }
+  const groupCaller = (exec) => {
+    const agent = exec?.agent
+    const sessionId = String(agent?.id ?? agent?.session?.id ?? agent?.session?.header?.id ?? '')
+    if (sessionId.length === 0) throw new Error('multi-session group tools require a live session')
+    return { agent, sessionId, label: agentLabel(agent) }
+  }
+  const groupMessageText = (group, message) => [
+    '[Session group message]',
+    `group: ${group.id} (${group.name})`,
+    `from agent: ${message.from.agent}`,
+    `from sessionId: ${message.from.sessionId}`,
+    `messageId: ${message.id}`,
+    `message: ${message.text}`,
+    'Reply with session_group action=send if needed. Do not auto-reply to every broadcast.',
+  ].join('\n')
+  const deliverGroupMessage = async (group, message, wake) => {
+    const agents = ctx.get('agents')
+    const delivery = []
+    for (const targetId of message.recipients) {
+      if (wake !== true) {
+        delivery.push({ sessionId: targetId, delivered: false, queued: true })
+        continue
+      }
+      let handle
+      try {
+        let agent = agents?.get?.(SessionId(targetId))
+        if (agent === undefined) {
+          if (typeof agents?.resume !== 'function') throw new Error('agent service is unavailable')
+          handle = await agents.resume({ resumeSessionId: SessionId(targetId) })
+          agent = handle.agent
+          ownAgentHandle(targetId, handle)
+        }
+        agent.followup(createUserMessage({
+          content: [{ type: 'text', text: groupMessageText(group, message) }],
+          source: { kind: 'user' },
+        }))
+        groupStore.markRead(group.id, message.id, targetId)
+        delivery.push({ sessionId: targetId, delivered: true })
+      } catch (error) {
+        if (handle !== undefined) {
+          void handle.dispose().catch(() => {})
+        }
+        delivery.push({
+          sessionId: targetId,
+          delivered: false,
+          queued: false,
+          error: error instanceof Error ? error.message : String(error),
+        })
+      }
+    }
+    return delivery
+  }
+  const messageText = (message) => {
+    const blocks = Array.isArray(message?.content) ? message.content : []
+    return blocks
+      .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+      .map((block) => block.text)
+      .join('\n')
+      .trim()
+  }
+  const conversationPreview = (events, limit = 20) => {
+    const messages = []
+    for (const event of events ?? []) {
+      if (event?.type === 'user/message') {
+        const text = messageText(event.data)
+        if (text.length > 0) messages.push({ role: 'user', at: new Date(event.time).toISOString(), text: text.slice(0, 4000) })
+      } else if (event?.type === 'assistant/message') {
+        const text = messageText(event.data?.message)
+        if (text.length > 0) messages.push({ role: 'assistant', at: new Date(event.time).toISOString(), text: text.slice(0, 4000) })
+      }
+    }
+    return messages.slice(-Math.max(1, Math.min(50, limit)))
+  }
+  const sessionGroupsPromptText = (context) => {
+    const id = context?.session?.id ?? context?.session?.header?.id
+    const groups = id === undefined || id === null ? [] : groupStore.listFor(String(id))
+    const listing = groups.map((group) => (
+      `- ${group.id} "${group.name}" role=${group.role ?? 'member'} workspace=${group.workspace} unread=${group.unreadCount}`
+    ))
+    return `${SESSION_GROUPS_PROMPT}${listing.length > 0 ? `\nYour groups:\n${listing.join('\n')}` : '\nYou are not in any group yet.'}`
+  }
   const undoStateRoute = async (request) => {
     try {
       const url = new URL(request.url)
@@ -1488,6 +1604,252 @@ export function apply(ctx, config) {
         if (typeof args.startupSplashEnabled === 'boolean') patch.startupSplashEnabled = args.startupSplashEnabled
         if (Object.keys(patch).length === 0) return JSON.stringify(settingsSnapshot(config))
         return JSON.stringify(await saveSettings(ctx, config, patch))
+      },
+    }),
+    defineTool({
+      name: 'session_group',
+      description:
+        'Multi-session group collaboration. Create or join a group explicitly; members can send labelled messages (sender agent + sessionId), read inbox/history, inspect another member\'s recent conversation context, and use a shared workspace and task board. Actions: create, join, leave, delete, list, info, send, inbox, history, context. Only the lead can delete a group. Existing session working directories are never changed.',
+      parameters: {
+        action: { type: 'string', required: true, description: 'create | join | leave | delete | list | info | send | inbox | history | context' },
+        groupId: { type: 'string', description: 'Group id' },
+        name: { type: 'string', description: 'Group name for create' },
+        workspace: { type: 'string', description: 'Optional absolute shared workspace directory for create (defaults under the plugin state directory)' },
+        message: { type: 'string', description: 'Message text for send' },
+        toSessionId: { type: 'string', description: 'Optional single recipient session id for send; otherwise all other group members' },
+        targetSessionId: { type: 'string', description: 'Member session whose recent conversation to read for context' },
+        limit: { type: 'number', description: 'Maximum messages/tasks to return (1-50)' },
+        markRead: { type: 'boolean', description: 'For inbox: mark returned messages read (default true)' },
+        wake: { type: 'boolean', description: 'For send: wake idle recipients (default true); false stores in inbox only' },
+        all: { type: 'boolean', description: 'For list: include groups this session has not joined' },
+        parentSessionId: { type: 'string', description: 'Optional parent session id for a manually joined child/member' },
+        role: { type: 'string', description: 'For join: member or child (default member)' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const caller = groupCaller(exec)
+        const action = String(args.action ?? '').trim()
+        if (action === 'create') {
+          const group = groupStore.create({
+            name: args.name,
+            workspace: args.workspace,
+            sessionId: caller.sessionId,
+            agent: caller.label,
+          })
+          return JSON.stringify({ ok: true, group: groupStore.info(group.id, caller.sessionId) })
+        }
+        if (action === 'join') {
+          if (typeof args.groupId !== 'string' || args.groupId.length === 0) throw new Error('groupId is required')
+          const member = groupStore.join(args.groupId, {
+            sessionId: caller.sessionId,
+            agent: caller.label,
+            role: args.role === 'child' ? 'child' : 'member',
+            parentSessionId: typeof args.parentSessionId === 'string' && args.parentSessionId.length > 0 ? args.parentSessionId : undefined,
+          })
+          return JSON.stringify({ ok: true, member, group: groupStore.summary(args.groupId, caller.sessionId) })
+        }
+        if (action === 'leave') {
+          if (typeof args.groupId !== 'string' || args.groupId.length === 0) throw new Error('groupId is required')
+          groupStore.leave(args.groupId, caller.sessionId)
+          return JSON.stringify({ ok: true, left: args.groupId })
+        }
+        if (action === 'delete') {
+          if (typeof args.groupId !== 'string' || args.groupId.length === 0) throw new Error('groupId is required')
+          const member = groupStore.member(args.groupId, caller.sessionId)
+          if (member?.role !== 'lead') throw new Error('only the group lead can delete the group')
+          return JSON.stringify({ ok: true, deleted: groupStore.remove(args.groupId) })
+        }
+        if (action === 'list') {
+          return JSON.stringify({ ok: true, groups: groupStore.listFor(caller.sessionId, args.all === true) })
+        }
+        if (action === 'info') {
+          if (typeof args.groupId !== 'string' || args.groupId.length === 0) throw new Error('groupId is required')
+          return JSON.stringify({ ok: true, group: groupStore.info(args.groupId, caller.sessionId) })
+        }
+        if (action === 'send') {
+          if (typeof args.groupId !== 'string' || args.groupId.length === 0) throw new Error('groupId is required')
+          if (typeof args.message !== 'string' || args.message.trim().length === 0) throw new Error('message is required')
+          const group = groupStore.group(args.groupId)
+          groupStore.member(args.groupId, caller.sessionId)
+          groupStore.touchMember(args.groupId, caller.sessionId, caller.label)
+          const members = groupStore.members(args.groupId)
+          let recipients
+          if (typeof args.toSessionId === 'string' && args.toSessionId.length > 0) {
+            if (args.toSessionId === caller.sessionId) throw new Error('cannot send a group message to the current session')
+            if (!members.some((member) => member.sessionId === args.toSessionId)) {
+              throw new Error(`recipient is not a member of group ${args.groupId}`)
+            }
+            recipients = [args.toSessionId]
+          } else {
+            recipients = members.map((member) => member.sessionId).filter((id) => id !== caller.sessionId)
+          }
+          if (recipients.length === 0) throw new Error('the group has no other members')
+          const message = groupStore.appendMessage(args.groupId, {
+            from: { sessionId: caller.sessionId, agent: caller.label },
+            text: args.message,
+            recipients,
+          })
+          const delivery = await deliverGroupMessage(group, message, args.wake !== false)
+          return JSON.stringify({
+            ok: true,
+            message,
+            delivery,
+            group: groupStore.summary(args.groupId, caller.sessionId),
+          })
+        }
+        if (action === 'inbox') {
+          const messages = groupStore.inbox(
+            caller.sessionId,
+            typeof args.groupId === 'string' && args.groupId.length > 0 ? args.groupId : undefined,
+            args.markRead !== false,
+          )
+          return JSON.stringify({ ok: true, messages })
+        }
+        if (action === 'history') {
+          if (typeof args.groupId !== 'string' || args.groupId.length === 0) throw new Error('groupId is required')
+          return JSON.stringify({
+            ok: true,
+            messages: groupStore.history(args.groupId, caller.sessionId, args.limit ?? 50),
+          })
+        }
+        if (action === 'context') {
+          if (typeof args.targetSessionId !== 'string' || args.targetSessionId.length === 0) {
+            throw new Error('targetSessionId is required')
+          }
+          const shared = groupStore.findSharedGroup(caller.sessionId, args.targetSessionId)
+          if (shared === undefined) {
+            throw new Error('both sessions must belong to the same group to read context')
+          }
+          const { header, events } = await readStoredSession(ctx, SessionId(args.targetSessionId), exec.signal)
+          return JSON.stringify({
+            ok: true,
+            groupId: shared.id,
+            target: {
+              sessionId: String(args.targetSessionId),
+              title: titleOf(events),
+              cwd: typeof header.cwd === 'string' ? header.cwd : '',
+            },
+            messages: conversationPreview(events, args.limit ?? 20),
+          })
+        }
+        throw new Error('action must be create, join, leave, list, info, send, inbox, history or context')
+      },
+    }),
+    defineTool({
+      name: 'session_group_task',
+      description: 'Read and update the shared task board of a multi-session group. Actions: create, list, update. Any group member can create or update tasks; assignees must be group members.',
+      parameters: {
+        action: { type: 'string', required: true, description: 'create | list | update' },
+        groupId: { type: 'string', required: true, description: 'Group id' },
+        taskId: { type: 'string', description: 'Task id for update' },
+        subject: { type: 'string', description: 'Task subject' },
+        description: { type: 'string', description: 'Task description' },
+        assigneeSessionId: { type: 'string', description: 'Optional member session to assign' },
+        status: { type: 'string', description: 'pending | in_progress | completed' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const caller = groupCaller(exec)
+        const groupId = String(args.groupId ?? '')
+        if (groupId.length === 0) throw new Error('groupId is required')
+        const action = String(args.action ?? '').trim()
+        if (action === 'create') {
+          const task = groupStore.createTask(groupId, {
+            subject: args.subject,
+            description: args.description,
+            assigneeSessionId: typeof args.assigneeSessionId === 'string' && args.assigneeSessionId.length > 0
+              ? args.assigneeSessionId
+              : undefined,
+            createdBy: { sessionId: caller.sessionId, agent: caller.label },
+          })
+          return JSON.stringify({ ok: true, task })
+        }
+        if (action === 'list') {
+          return JSON.stringify({ ok: true, tasks: groupStore.listTasks(groupId, caller.sessionId) })
+        }
+        if (action === 'update') {
+          if (typeof args.taskId !== 'string' || args.taskId.length === 0) throw new Error('taskId is required')
+          groupStore.member(groupId, caller.sessionId)
+          const task = groupStore.updateTask(groupId, args.taskId, {
+            ...(args.status !== undefined ? { status: args.status } : {}),
+            ...(args.assigneeSessionId !== undefined ? { assigneeSessionId: args.assigneeSessionId } : {}),
+            ...(args.subject !== undefined ? { subject: args.subject } : {}),
+            ...(args.description !== undefined ? { description: args.description } : {}),
+          })
+          return JSON.stringify({ ok: true, task })
+        }
+        throw new Error('action must be create, list or update')
+      },
+    }),
+    defineTool({
+      name: 'session_group_spawn',
+      description: 'Multi-agent orchestration: the lead of a group creates a child session in the group shared workspace, adds it as a member, assigns it a task, and wakes it. Existing sessions keep their original workspaces.',
+      parameters: {
+        groupId: { type: 'string', required: true, description: 'Group id; the current session must be its lead' },
+        task: { type: 'string', required: true, description: 'Initial task/instructions for the child session' },
+        subject: { type: 'string', description: 'Optional short task-board subject' },
+      },
+      output: TEXT_OUTPUT,
+      async execute(args, exec) {
+        const caller = groupCaller(exec)
+        const groupId = String(args.groupId ?? '')
+        if (groupId.length === 0) throw new Error('groupId is required')
+        if (typeof args.task !== 'string' || args.task.trim().length === 0) throw new Error('task is required')
+        const group = groupStore.group(groupId)
+        const member = groupStore.member(groupId, caller.sessionId)
+        if (member?.role !== 'lead') throw new Error('only the group lead can spawn a child session')
+        const agents = ctx.get('agents')
+        if (agents === undefined || typeof agents.create !== 'function') {
+          throw new Error('the agent creation service is unavailable')
+        }
+        const childId = SessionId(randomUUID())
+        const callerDepth = Number(caller.agent?.session?.header?.delegationDepth ?? 0)
+        const handle = await agents.create({
+          sessionId: childId,
+          meta: {
+            cwd: group.workspace,
+            parentSession: SessionId(caller.sessionId),
+            isSeeded: false,
+            delegationDepth: callerDepth + 1,
+            ...(caller.agent?.session?.header?.agentPreset !== undefined
+              ? { agentPreset: caller.agent.session.header.agentPreset }
+              : {}),
+          },
+          agentOptions: caller.agent?.options,
+          signal: exec.signal,
+        })
+        const childIdString = String(childId)
+        groupStore.join(groupId, {
+          sessionId: childIdString,
+          agent: `child-${childIdString.slice(0, 8)}`,
+          role: 'child',
+          parentSessionId: caller.sessionId,
+        })
+        const taskSubject = typeof args.subject === 'string' && args.subject.trim().length > 0
+          ? args.subject.trim()
+          : args.task.trim().split(/\r?\n/)[0].slice(0, 120)
+        const task = groupStore.createTask(groupId, {
+          subject: taskSubject,
+          description: args.task,
+          assigneeSessionId: childIdString,
+          createdBy: { sessionId: caller.sessionId, agent: caller.label },
+        })
+        const message = groupStore.appendMessage(groupId, {
+          from: { sessionId: caller.sessionId, agent: caller.label },
+          text: args.task,
+          recipients: [childIdString],
+        })
+        const delivery = await deliverGroupMessage(group, message, true)
+        ownAgentHandle(childIdString, handle)
+        return JSON.stringify({
+          ok: true,
+          childSessionId: childIdString,
+          groupId,
+          workspace: group.workspace,
+          task,
+          messageId: message.id,
+          delivery,
+        })
       },
     }),
     defineTool({
@@ -2559,6 +2921,14 @@ export function apply(ctx, config) {
 
   const promptService = ctx.get('systemPrompt')
   if (promptService !== undefined && promptService !== null && typeof promptService.section === 'function') {
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.session-groups',
+        order: 65,
+        text: sessionGroupsPromptText,
+      }),
+      'better-dsh: multi-session groups prompt',
+    )
     ctx.effect(
       () => promptService.section({
         name: 'better-dsh.session-sync',

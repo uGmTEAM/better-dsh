@@ -8,6 +8,7 @@ DeepSeek Harness 的会话迁移与桌面增强 bundle。
 
 - 导出完整会话（消息、工具调用与结果）为单个标准 `.zip`：`session.json` + 可选 `workspace/` + 可选 `attachments/`（图片附件字节）；
 - 支持散装导出（工作区过大时）：zip 只保留 `session.json` 和 `workspace-index.json`，不打包工作区；导出后显示并打开原工作区目录，提醒用户单独携带。导入散装归档时必须提供复制后的工作区目录 `workspacePath`，插件按索引逐文件校验；目录缺失或不完整会明确报错，agent 必须告知用户，不会静默创建空工作区；
+- 多会话互联：通过 `session_group` 手动创建/加入群组；成员间可双向发送带发送 agent 与 sessionId 标记的消息，支持收件箱、历史、读取其他成员最近上下文；每组有共享任务板（`session_group_task`）和共享工作区，**原有会话工作区不变**；lead 可用 `session_group_spawn` 创建加入共享工作区的子会话并分配任务。
 - 导入后作为独立会话和独立工作区出现，可直接续聊；图片附件会恢复到本地附件库；缺失时会明确降级为 `[image unavailable: ...]` 文本，不会留下悬空引用。
 - 支持设置导入根目录、默认打包工作区、受管会话删除和会话体检；
 - 旧 `.dshsync` 文件仍可导入。
