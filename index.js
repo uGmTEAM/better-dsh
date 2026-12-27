@@ -297,7 +297,7 @@ const SESSION_SYNC_PROMPT = `## Session sync
 /** Multi-session group guidance. */
 const SESSION_GROUPS_PROMPT = `## Multi-session groups
 - Groups are joined explicitly: use \`session_group\` with action create/join/leave/list/info. Only members of the same group may exchange messages or read each other's context.
-- A message is always labelled with the sending agent and its sessionId. Sending with \`wake=true\` (default) wakes other members when needed; use \`wake=false\` to leave a message in their inbox. Do not auto-reply to every broadcast; reply only when action is needed.
+- A message is always labelled with the sending agent and its sessionId. By default messages enter other members' group inbox without being injected as user messages; target sessions see the unread count in their prompt and call \`session_group action=inbox\` on their next turn. Use \`wake=true\` only when an explicit immediate wake is needed. Do not auto-reply to every broadcast; reply only when action is needed.
 - Every group has a shared task board (\`session_group_task\`) and a shared workspace path; existing session working directories are never changed. Write collaboration files in the group workspace.
 - The group lead can create a child session with \`session_group_spawn\`. The child runs in the group workspace, receives the assigned task and can message the group.`
 
@@ -538,6 +538,17 @@ export function apply(ctx, config) {
     const id = String(agent?.id ?? '')
     return (title.trim() || `agent-${id.slice(0, 8)}`).slice(0, 120)
   }
+  const sessionLabelById = async (sessionId) => {
+    const id = String(sessionId)
+    const live = ctx.get('agents')?.get?.(SessionId(id))
+    if (live !== undefined) return agentLabel(live)
+    try {
+      const { events } = await readStoredSession(ctx, SessionId(id))
+      return titleOf(events).trim().slice(0, 120) || `agent-${id.slice(0, 8)}`
+    } catch {
+      return `agent-${id.slice(0, 8)}`
+    }
+  }
   const ownAgentHandle = (sessionId, handle) => {
     const id = String(sessionId)
     ownedAgentHandles.set(id, handle)
@@ -582,7 +593,7 @@ export function apply(ctx, config) {
         }
         agent.followup(createUserMessage({
           content: [{ type: 'text', text: groupMessageText(group, message) }],
-          source: { kind: 'user' },
+          source: { kind: 'better-dsh-group' },
         }))
         groupStore.markRead(group.id, message.id, targetId)
         delivery.push({ sessionId: targetId, delivered: true })
@@ -777,6 +788,134 @@ export function apply(ctx, config) {
     }
   }
 
+  const sessionGroupsRoute = async (request) => {
+    try {
+      if (request.method === 'GET') {
+        const url = new URL(request.url)
+        const sessionId = String(url.searchParams.get('sessionId') ?? '')
+        const all = url.searchParams.get('all') === '1'
+        if (sessionId.length === 0) {
+          return json({ ok: false, error: { code: 'missing-session-id', message: 'sessionId is required' } }, 400)
+        }
+        const groups = groupStore.listFor(sessionId, all).map((group) => ({
+          ...groupStore.info(group.id),
+          isMember: group.role !== null,
+        }))
+        return json({ ok: true, value: { sessionId, groups } })
+      }
+      if (request.method !== 'POST') {
+        return json({ ok: false, error: { code: 'method-not-allowed', message: 'GET or POST only' } }, 405)
+      }
+      const body = await request.json()
+      const sessionId = String(body?.sessionId ?? '')
+      const action = String(body?.action ?? '')
+      if (sessionId.length === 0) {
+        return json({ ok: false, error: { code: 'missing-session-id', message: 'sessionId is required' } }, 400)
+      }
+      const label = await sessionLabelById(sessionId)
+      if (action === 'create') {
+        const group = groupStore.create({
+          name: body.name,
+          workspace: body.workspace,
+          sessionId,
+          agent: label,
+        })
+        return json({ ok: true, value: { group: groupStore.info(group.id, sessionId) } })
+      }
+      if (action === 'join') {
+        const member = groupStore.join(body.groupId, {
+          sessionId,
+          agent: label,
+          role: body.role === 'child' ? 'child' : 'member',
+          parentSessionId: typeof body.parentSessionId === 'string' ? body.parentSessionId : undefined,
+        })
+        return json({ ok: true, value: { member, group: groupStore.info(body.groupId, sessionId) } })
+      }
+      if (action === 'leave') {
+        groupStore.leave(body.groupId, sessionId)
+        return json({ ok: true, value: { left: body.groupId } })
+      }
+      if (action === 'delete') {
+        const member = groupStore.member(body.groupId, sessionId)
+        if (member?.role !== 'lead') {
+          return json({ ok: false, error: { code: 'not-lead', message: 'only the group lead can delete the group' } }, 403)
+        }
+        return json({ ok: true, value: { deleted: groupStore.remove(body.groupId) } })
+      }
+      if (action === 'send') {
+        const text = typeof body.message === 'string' ? body.message.trim() : ''
+        if (text.length === 0) {
+          return json({ ok: false, error: { code: 'missing-message', message: 'message is required' } }, 400)
+        }
+        const group = groupStore.group(body.groupId)
+        groupStore.member(body.groupId, sessionId)
+        const recipients = pageRecipients(body.toSessionId)
+        if (recipients.length === 0) {
+          return json({ ok: false, error: { code: 'no-recipients', message: 'the group has no other members' } }, 400)
+        }
+        function pageRecipients(toSessionId) {
+          const members = groupStore.members(body.groupId)
+          if (typeof toSessionId === 'string' && toSessionId.length > 0) {
+            if (toSessionId === sessionId) return []
+            return members.some((member) => member.sessionId === toSessionId) ? [toSessionId] : []
+          }
+          return members.map((member) => member.sessionId).filter((id) => id !== sessionId)
+        }
+        const message = groupStore.appendMessage(body.groupId, {
+          from: { sessionId, agent: label },
+          text,
+          recipients,
+        })
+        return json({ ok: true, value: { message, group } })
+      }
+      if (action === 'task_create') {
+        const task = groupStore.createTask(body.groupId, {
+          subject: body.subject,
+          description: body.description,
+          assigneeSessionId: typeof body.assigneeSessionId === 'string' && body.assigneeSessionId.length > 0
+            ? body.assigneeSessionId
+            : undefined,
+          createdBy: { sessionId, agent: label },
+        })
+        return json({ ok: true, value: { task } })
+      }
+      if (action === 'task_update') {
+        groupStore.member(body.groupId, sessionId)
+        const task = groupStore.updateTask(body.groupId, body.taskId, {
+          ...(body.status !== undefined ? { status: body.status } : {}),
+          ...(body.assigneeSessionId !== undefined ? { assigneeSessionId: body.assigneeSessionId } : {}),
+          ...(body.subject !== undefined ? { subject: body.subject } : {}),
+          ...(body.description !== undefined ? { description: body.description } : {}),
+        })
+        return json({ ok: true, value: { task } })
+      }
+      if (action === 'open_workspace') {
+        const group = groupStore.group(body.groupId)
+        groupStore.member(body.groupId, sessionId)
+        let isDirectory = false
+        try {
+          isDirectory = statSync(group.workspace).isDirectory()
+        } catch {
+          isDirectory = false
+        }
+        if (!isDirectory) {
+          return json({ ok: false, error: { code: 'workspace-missing', message: `shared workspace is missing: ${group.workspace}` } }, 404)
+        }
+        if (process.platform === 'win32') {
+          spawn('explorer.exe', [group.workspace], { detached: true, stdio: 'ignore' }).unref()
+        } else if (process.platform === 'darwin') {
+          spawn('open', [group.workspace], { detached: true, stdio: 'ignore' }).unref()
+        } else {
+          spawn('xdg-open', [group.workspace], { detached: true, stdio: 'ignore' }).unref()
+        }
+        return json({ ok: true, value: { opened: true, workspace: group.workspace } })
+      }
+      return json({ ok: false, error: { code: 'bad-request', message: 'unknown group action' } }, 400)
+    } catch (error) {
+      return failure(error)
+    }
+  }
+
   const settingsRoute = async (request) => {
     if (request.method === 'GET') return json({ ok: true, value: settingsSnapshot(config) })
     let patch
@@ -907,6 +1046,15 @@ export function apply(ctx, config) {
       fetch: importRoute,
     }),
     'session-sync: import route',
+  )
+  ctx.effect(
+    () => ctx.connection.fetch.register({
+      path: '/api/session-groups',
+      methods: ['GET', 'POST'],
+      requestBody: 'buffered',
+      fetch: sessionGroupsRoute,
+    }),
+    'better-dsh: multi-session groups route',
   )
   ctx.effect(
     () => ctx.connection.fetch.register({
@@ -1620,7 +1768,7 @@ export function apply(ctx, config) {
         targetSessionId: { type: 'string', description: 'Member session whose recent conversation to read for context' },
         limit: { type: 'number', description: 'Maximum messages/tasks to return (1-50)' },
         markRead: { type: 'boolean', description: 'For inbox: mark returned messages read (default true)' },
-        wake: { type: 'boolean', description: 'For send: wake idle recipients (default true); false stores in inbox only' },
+        wake: { type: 'boolean', description: 'For send: explicit immediate wake (default false). Messages are queued in the group inbox and are not injected as user messages unless wake=true.' },
         all: { type: 'boolean', description: 'For list: include groups this session has not joined' },
         parentSessionId: { type: 'string', description: 'Optional parent session id for a manually joined child/member' },
         role: { type: 'string', description: 'For join: member or child (default member)' },
@@ -1689,7 +1837,9 @@ export function apply(ctx, config) {
             text: args.message,
             recipients,
           })
-          const delivery = await deliverGroupMessage(group, message, args.wake !== false)
+          const delivery = args.wake === true
+            ? await deliverGroupMessage(group, message, true)
+            : message.recipients.map((sessionId) => ({ sessionId, delivered: false, queued: true }))
           return JSON.stringify({
             ok: true,
             message,

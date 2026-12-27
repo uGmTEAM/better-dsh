@@ -18,6 +18,8 @@ window.__ModuleLoader__.load({
     }
 
     const NS = 'session-sync'
+    const GROUP_TAB_ID = 'better-dsh/groups'
+    const GROUP_TAB_KIND = 'betterDshGroups'
 
     const ZH = {
       'export.menu': '导出会话…',
@@ -51,6 +53,36 @@ window.__ModuleLoader__.load({
       'import.files': '已还原 {files} 个工作区文件。',
       'import.workspace': '独立工作区：{path}',
       'import.refresh': '会话列表已刷新；如未出现，请刷新页面。',
+      'groups.title': '多会话群组',
+      'groups.tabTitle': '群组',
+      'groups.rowAction': '打开多会话群组面板',
+      'groups.empty': '还没有群组。可在上方创建，或输入群组 ID 加入。',
+      'groups.create': '创建群组',
+      'groups.name': '群组名称',
+      'groups.joinId': '群组 ID',
+      'groups.join': '加入',
+      'groups.leave': '退出群组',
+      'groups.delete': '删除群组',
+      'groups.openWorkspace': '打开共享工作区',
+      'groups.workspace': '共享工作区：{path}',
+      'groups.members': '成员',
+      'groups.tasks': '任务板',
+      'groups.messages': '最近消息',
+      'groups.messagePlaceholder': '发消息到群组（进入收件箱，不直接作为用户消息）',
+      'groups.send': '发送',
+      'groups.taskPlaceholder': '新任务标题',
+      'groups.addTask': '添加任务',
+      'groups.pending': '待处理',
+      'groups.inProgress': '进行中',
+      'groups.completed': '已完成',
+      'groups.refresh': '刷新',
+      'groups.loading': '正在读取群组…',
+      'groups.failed': '群组操作失败：{message}',
+      'groups.queued': '消息已进入群组收件箱',
+      'groups.nonMember': '未加入',
+      'groups.lead': '负责人',
+      'groups.member': '成员',
+      'groups.child': '子会话',
       'settings.title': '更好的dsh',
       'settings.heading': '更好的dsh',
       'settings.description': '会话同步、维护工具与界面增强的统一设置。',
@@ -229,6 +261,36 @@ window.__ModuleLoader__.load({
       'import.files': 'Restored {files} workspace files.',
       'import.workspace': 'Own workspace: {path}',
       'import.refresh': 'The session list was refreshed; reload the page if it does not appear.',
+      'groups.title': 'Multi-session groups',
+      'groups.tabTitle': 'Groups',
+      'groups.rowAction': 'Open multi-session groups panel',
+      'groups.empty': 'No groups yet. Create one above or join with a group ID.',
+      'groups.create': 'Create group',
+      'groups.name': 'Group name',
+      'groups.joinId': 'Group ID',
+      'groups.join': 'Join',
+      'groups.leave': 'Leave group',
+      'groups.delete': 'Delete group',
+      'groups.openWorkspace': 'Open shared workspace',
+      'groups.workspace': 'Shared workspace: {path}',
+      'groups.members': 'Members',
+      'groups.tasks': 'Task board',
+      'groups.messages': 'Recent messages',
+      'groups.messagePlaceholder': 'Message the group (queued in inbox; not a user message)',
+      'groups.send': 'Send',
+      'groups.taskPlaceholder': 'New task subject',
+      'groups.addTask': 'Add task',
+      'groups.pending': 'Pending',
+      'groups.inProgress': 'In progress',
+      'groups.completed': 'Completed',
+      'groups.refresh': 'Refresh',
+      'groups.loading': 'Loading groups…',
+      'groups.failed': 'Group operation failed: {message}',
+      'groups.queued': 'Message queued in the group inbox',
+      'groups.nonMember': 'Not joined',
+      'groups.lead': 'Lead',
+      'groups.member': 'Member',
+      'groups.child': 'Child',
       'settings.title': 'Better DSH',
       'settings.heading': 'Better DSH',
       'settings.description': 'Session sync, maintenance tools, and interface enhancements in one place.',
@@ -1989,6 +2051,219 @@ window.__ModuleLoader__.load({
         ))
     }
 
+    /** One group card inside the right-side groups panel. */
+    function GroupCard({ group, sessionId, t, post }) {
+      const [message, setMessage] = useState('')
+      const [taskSubject, setTaskSubject] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [notice, setNotice] = useState(null)
+      const [error, setError] = useState(null)
+      const cardStyle = {
+        border: '1px solid var(--dsw-alias-border-primary, #e5e0d5)',
+        borderRadius: '10px',
+        padding: '12px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: '8px',
+      }
+      const run = async (action, payload) => {
+        setBusy(true)
+        setError(null)
+        setNotice(null)
+        try {
+          await post(action, { groupId: group.id, ...payload })
+          setMessage('')
+          setTaskSubject('')
+          if (action === 'send') setNotice(t('groups.queued'))
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setBusy(false)
+        }
+      }
+      const statusLabel = (status) => t(`groups.${status === 'in_progress' ? 'inProgress' : status}`)
+      const roleLabel = (role) => role === 'lead' ? t('groups.lead') : role === 'child' ? t('groups.child') : t('groups.member')
+      return h('div', { style: cardStyle },
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } },
+          h('strong', { style: { wordBreak: 'break-all' } }, `${group.name} · ${group.id}`),
+          h('span', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary, #666666)' } },
+            group.isMember ? roleLabel(group.role) : t('groups.nonMember')),
+        ),
+        h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary, #666666)', wordBreak: 'break-all' } },
+          t('groups.workspace', { path: group.workspace })),
+        !group.isMember
+          ? h('button', { type: 'button', style: primaryButton, disabled: busy, onClick: () => run('join', {}) }, t('groups.join'))
+          : h(React.Fragment, null,
+            h('div', { style: { fontSize: '12px', fontWeight: 600 } }, t('groups.members')),
+            ...group.members.map((member) => h('div', { key: member.sessionId, style: { fontSize: '12px', wordBreak: 'break-all' } },
+              `${member.agent} · ${roleLabel(member.role)} · ${member.sessionId}`)),
+            h('div', { style: { fontSize: '12px', fontWeight: 600, marginTop: '4px' } }, t('groups.tasks')),
+            ...group.tasks.map((task) => h('div', { key: task.id, style: { fontSize: '12px', display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' } },
+              h('span', { style: { flex: 1, minWidth: '120px' } }, `${task.subject} [${statusLabel(task.status)}]`),
+              task.status !== 'in_progress' && task.status !== 'completed'
+                ? h('button', { type: 'button', style: secondaryButton, disabled: busy, onClick: () => run('task_update', { taskId: task.id, status: 'in_progress' }) }, t('groups.inProgress'))
+                : null,
+              task.status !== 'completed'
+                ? h('button', { type: 'button', style: secondaryButton, disabled: busy, onClick: () => run('task_update', { taskId: task.id, status: 'completed' }) }, t('groups.completed'))
+                : null,
+              task.status !== 'pending'
+                ? h('button', { type: 'button', style: secondaryButton, disabled: busy, onClick: () => run('task_update', { taskId: task.id, status: 'pending' }) }, t('groups.pending'))
+                : null,
+            )),
+            h('div', { style: { display: 'flex', gap: '6px' } },
+              h('input', {
+                type: 'text',
+                value: taskSubject,
+                disabled: busy,
+                placeholder: t('groups.taskPlaceholder'),
+                style: { ...inputStyle, flex: 1, minWidth: 0 },
+                onChange: (event) => { setTaskSubject(event.target.value) },
+              }),
+              h('button', {
+                type: 'button',
+                style: secondaryButton,
+                disabled: busy || taskSubject.trim().length === 0,
+                onClick: () => run('task_create', { subject: taskSubject, description: taskSubject }),
+              }, t('groups.addTask')),
+            ),
+            h('div', { style: { fontSize: '12px', fontWeight: 600, marginTop: '4px' } }, t('groups.messages')),
+            ...group.recentMessages.slice(-8).map((item) => h('div', { key: item.id, style: { fontSize: '12px', wordBreak: 'break-word' } },
+              h('span', { style: { color: 'var(--dsw-alias-label-secondary, #666666)' } }, `${item.from.agent} (${item.from.sessionId}): `),
+              item.text)),
+            h('div', { style: { display: 'flex', gap: '6px' } },
+              h('input', {
+                type: 'text',
+                value: message,
+                disabled: busy,
+                placeholder: t('groups.messagePlaceholder'),
+                style: { ...inputStyle, flex: 1, minWidth: 0 },
+                onChange: (event) => { setMessage(event.target.value) },
+              }),
+              h('button', {
+                type: 'button',
+                style: primaryButton,
+                disabled: busy || message.trim().length === 0,
+                onClick: () => run('send', { message }),
+              }, t('groups.send')),
+            ),
+            h('div', { style: { display: 'flex', gap: '6px', flexWrap: 'wrap', marginTop: '4px' } },
+              h('button', { type: 'button', style: secondaryButton, disabled: busy, onClick: () => run('open_workspace', {}) }, t('groups.openWorkspace')),
+              h('button', { type: 'button', style: secondaryButton, disabled: busy, onClick: () => run('leave', {}) }, t('groups.leave')),
+              group.role === 'lead'
+                ? h('button', {
+                    type: 'button',
+                    style: secondaryButton,
+                    disabled: busy,
+                    onClick: () => {
+                      if (window.confirm(`${t('groups.delete')} ${group.id}?`)) void run('delete', {})
+                    },
+                  }, t('groups.delete'))
+                : null,
+            ),
+          ),
+        notice !== null ? h('div', { style: { fontSize: '12px', color: 'var(--dsw-alias-label-secondary, #666666)' } }, notice) : null,
+        error !== null ? h('p', { style: errorStyle, role: 'alert' }, t('groups.failed', { message: error })) : null,
+      )
+    }
+
+    /** Right-sidebar panel listing groups and their management controls. */
+    function GroupPanelTab({ sessionId, t }) {
+      const [groups, setGroups] = useState([])
+      const [loading, setLoading] = useState(true)
+      const [busy, setBusy] = useState(false)
+      const [name, setName] = useState('')
+      const [joinId, setJoinId] = useState('')
+      const [error, setError] = useState(null)
+      const load = async () => {
+        if (typeof sessionId !== 'string' || sessionId.length === 0) return
+        try {
+          const response = await fetch(`api/session-groups?sessionId=${encodeURIComponent(sessionId)}&all=1`)
+          const body = await response.json().catch(() => null)
+          if (!response.ok || body === null || body.ok !== true) {
+            throw new Error((body && body.error && body.error.message) || `HTTP ${response.status}`)
+          }
+          setGroups(Array.isArray(body.value?.groups) ? body.value.groups : [])
+          setError(null)
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setLoading(false)
+        }
+      }
+      useEffect(() => { void load() }, [sessionId])
+      const post = async (action, payload) => {
+        const response = await fetch('api/session-groups', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ sessionId, action, ...payload }),
+        })
+        const body = await response.json().catch(() => null)
+        if (!response.ok || body === null || body.ok !== true) {
+          throw new Error((body && body.error && body.error.message) || `HTTP ${response.status}`)
+        }
+        await load()
+        return body.value
+      }
+      const create = async () => {
+        if (name.trim().length === 0) return
+        setBusy(true)
+        setError(null)
+        try {
+          await post('create', { name })
+          setName('')
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setBusy(false)
+        }
+      }
+      const join = async () => {
+        if (joinId.trim().length === 0) return
+        setBusy(true)
+        setError(null)
+        try {
+          await post('join', { groupId: joinId.trim() })
+          setJoinId('')
+        } catch (failure) {
+          setError(failure instanceof Error ? failure.message : String(failure))
+        } finally {
+          setBusy(false)
+        }
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', padding: '12px', overflowY: 'auto', height: '100%', boxSizing: 'border-box' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '8px' } },
+          h('strong', null, t('groups.title')),
+          h('button', { type: 'button', style: secondaryButton, disabled: loading || busy, onClick: () => { void load() } }, t('groups.refresh')),
+        ),
+        h('div', { style: { display: 'flex', gap: '6px' } },
+          h('input', {
+            type: 'text',
+            value: name,
+            disabled: busy,
+            placeholder: t('groups.name'),
+            style: { ...inputStyle, flex: 1, minWidth: 0 },
+            onChange: (event) => { setName(event.target.value) },
+          }),
+          h('button', { type: 'button', style: primaryButton, disabled: busy || name.trim().length === 0, onClick: () => { void create() } }, t('groups.create')),
+        ),
+        h('div', { style: { display: 'flex', gap: '6px' } },
+          h('input', {
+            type: 'text',
+            value: joinId,
+            disabled: busy,
+            placeholder: t('groups.joinId'),
+            style: { ...inputStyle, flex: 1, minWidth: 0 },
+            onChange: (event) => { setJoinId(event.target.value) },
+          }),
+          h('button', { type: 'button', style: secondaryButton, disabled: busy || joinId.trim().length === 0, onClick: () => { void join() } }, t('groups.join')),
+        ),
+        error !== null ? h('p', { style: errorStyle, role: 'alert' }, t('groups.failed', { message: error })) : null,
+        loading ? h('p', { style: hintStyle }, t('groups.loading')) : null,
+        !loading && groups.length === 0 ? h('p', { style: hintStyle }, t('groups.empty')) : null,
+        ...groups.map((group) => h(GroupCard, { key: group.id, group, sessionId, t, post })),
+      )
+    }
+
     /** Confirmation for restarting the desktop app through the detached helper. */
     function RestartDialog({ t, onClose }) {
       const [phase, setPhase] = useState('idle')
@@ -3137,6 +3412,64 @@ window.__ModuleLoader__.load({
           id: 'better-dsh.managed',
           order: 300,
         }, ManagedBadge))
+
+        if (ctx.sidebarRightTabs !== undefined && typeof ctx.sidebarRightTabs.register === 'function') {
+          ctx.effect(() => ctx.sidebarRightTabs.register({
+            id: GROUP_TAB_ID,
+            kind: GROUP_TAB_KIND,
+            priority: 'builtin',
+            title: () => t('groups.tabTitle'),
+          }), 'better-dsh: multi-session groups tab type')
+        }
+        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab',
+          key: GROUP_TAB_ID,
+        }, (props) => h(GroupPanelTab, { sessionId: props.sessionId, t })))
+        ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+          name: 'sidebar.right.pane.tab.title',
+          key: GROUP_TAB_ID,
+        }, () => h('span', null, t('groups.tabTitle'))))
+
+        const GroupRowAction = (props) => {
+          const { sessionId } = props
+          return h('button', {
+            type: 'button',
+            title: t('groups.rowAction'),
+            'aria-label': t('groups.rowAction'),
+            onClick: () => {
+              if (ctx.sidebarRight !== undefined && typeof ctx.sidebarRight.openTab === 'function') {
+                ctx.sidebarRight.openTab(GROUP_TAB_KIND, { params: { sessionId } })
+              }
+            },
+            style: {
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: '24px',
+              height: '24px',
+              padding: 0,
+              border: 'none',
+              background: 'transparent',
+              color: 'var(--dsw-alias-label-secondary, #777777)',
+              cursor: 'pointer',
+              flex: '0 0 auto',
+            },
+          }, h('svg', {
+            width: 14,
+            height: 14,
+            viewBox: '0 0 16 16',
+            fill: 'none',
+            'aria-hidden': 'true',
+          },
+          h('circle', { cx: 5, cy: 5, r: 2, stroke: 'currentColor', strokeWidth: 1.3 }),
+          h('circle', { cx: 11, cy: 5, r: 2, stroke: 'currentColor', strokeWidth: 1.3 }),
+          h('path', { d: 'M2 13c0-2 1.4-3.3 3-3.3S8 11 8 13M8 13c0-2 1.4-3.3 3-3.3s3 1.3 3 3.3', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' })))
+        }
+        ctx.slots.inject('sidebar.workspaces.session.row.action', () => ctx.slots.register({
+          name: 'sidebar.workspaces.session.row.action',
+          id: 'better-dsh.groups',
+          order: 40,
+        }, GroupRowAction))
 
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
           name: 'shell.overlay',

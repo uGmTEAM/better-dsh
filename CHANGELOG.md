@@ -1,3 +1,11 @@
+## 1.9.0 - 2026-12-27
+
+### Added
+
+- Group messages now default to a background inbox queue: no user-role messages are injected unless `wake=true` is explicit. Members see unread counts in their prompt and read with `session_group action=inbox`.
+- Right-sidebar group panel opened from each session row; it lists groups, members, shared workspace, task board and recent messages, with create/join/leave/delete/send/task/open-workspace actions. Client changes require a page refresh.
+- Host `/api/session-groups` route backing the panel. Group workspace opening is available from the panel.
+
 ## 1.8.0 - 2026-12-27
 
 ### Added
