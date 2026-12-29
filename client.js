@@ -3413,21 +3413,35 @@ window.__ModuleLoader__.load({
           order: 300,
         }, ManagedBadge))
 
-        if (ctx.sidebarRightTabs !== undefined && typeof ctx.sidebarRightTabs.register === 'function') {
-          ctx.effect(() => ctx.sidebarRightTabs.register({
-            id: GROUP_TAB_ID,
-            kind: GROUP_TAB_KIND,
-            priority: 'builtin',
-            title: () => t('groups.tabTitle'),
-          }), 'better-dsh: multi-session groups tab type')
+        const sidebarRightTabs = typeof ctx.get === 'function' ? ctx.get('sidebarRightTabs') : undefined
+        if (sidebarRightTabs !== undefined && typeof sidebarRightTabs.register === 'function') {
+          try {
+            ctx.effect(() => sidebarRightTabs.register({
+              id: GROUP_TAB_ID,
+              kind: GROUP_TAB_KIND,
+              priority: 'builtin',
+              title: () => t('groups.tabTitle'),
+            }), 'better-dsh: multi-session groups tab type')
+          } catch (error) {
+            ctx.logger?.warn?.('better-dsh: group tab type registration failed', error)
+          }
         }
-        ctx.slots.inject('sidebar.right.pane.tab', () => ctx.slots.register({
+        const safeGroupInject = (name, factory) => {
+          try {
+            ctx.slots.inject(name, factory)
+          } catch (error) {
+            ctx.logger?.warn?.(`better-dsh: group slot ${name} registration failed`, error)
+          }
+        }
+        safeGroupInject('sidebar.right.pane.tab', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab',
           key: GROUP_TAB_ID,
+          locale: NS,
         }, (props) => h(GroupPanelTab, { sessionId: props.sessionId, t })))
-        ctx.slots.inject('sidebar.right.pane.tab.title', () => ctx.slots.register({
+        safeGroupInject('sidebar.right.pane.tab.title', () => ctx.slots.register({
           name: 'sidebar.right.pane.tab.title',
           key: GROUP_TAB_ID,
+          locale: NS,
         }, () => h('span', null, t('groups.tabTitle'))))
 
         const GroupRowAction = (props) => {
@@ -3437,8 +3451,9 @@ window.__ModuleLoader__.load({
             title: t('groups.rowAction'),
             'aria-label': t('groups.rowAction'),
             onClick: () => {
-              if (ctx.sidebarRight !== undefined && typeof ctx.sidebarRight.openTab === 'function') {
-                ctx.sidebarRight.openTab(GROUP_TAB_KIND, { params: { sessionId } })
+              const sidebarRight = typeof ctx.get === 'function' ? ctx.get('sidebarRight') : undefined
+              if (sidebarRight !== undefined && typeof sidebarRight.openTab === 'function') {
+                sidebarRight.openTab(GROUP_TAB_KIND, { params: { sessionId } })
               }
             },
             style: {
@@ -3465,7 +3480,7 @@ window.__ModuleLoader__.load({
           h('circle', { cx: 11, cy: 5, r: 2, stroke: 'currentColor', strokeWidth: 1.3 }),
           h('path', { d: 'M2 13c0-2 1.4-3.3 3-3.3S8 11 8 13M8 13c0-2 1.4-3.3 3-3.3s3 1.3 3 3.3', stroke: 'currentColor', strokeWidth: 1.3, strokeLinecap: 'round' })))
         }
-        ctx.slots.inject('sidebar.workspaces.session.row.action', () => ctx.slots.register({
+        safeGroupInject('sidebar.workspaces.session.row.action', () => ctx.slots.register({
           name: 'sidebar.workspaces.session.row.action',
           id: 'better-dsh.groups',
           order: 40,

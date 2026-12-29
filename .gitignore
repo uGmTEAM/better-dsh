@@ -1,4 +1,5 @@
 node_modules/
+mail/
 bin/mail.exe
 *.zip
 *.log

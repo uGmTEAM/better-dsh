@@ -9,10 +9,11 @@
 
 import { spawn } from 'node:child_process'
 import { chmod, mkdir, readFile, writeFile } from 'node:fs/promises'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-const MAIL_DIR = join(homedir(), '.dsh', 'session-sync', 'mail')
+const PLUGIN_DIR = dirname(fileURLToPath(import.meta.url))
+const MAIL_DIR = join(PLUGIN_DIR, 'mail')
 const CONFIG_JSON = join(MAIL_DIR, 'config.json')
 const CONFIG_TOML = join(MAIL_DIR, 'config.toml')
 const DATA_DIR = join(MAIL_DIR, 'data')

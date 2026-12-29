@@ -1,3 +1,30 @@
+## 1.11.1 - 2026-12-28
+
+### Changed
+
+- Vendor authorization notices are now an experimental, locked feature: disabled by default via `experimentalReverseVendorNotice`; the tool and its prompt are not registered unless the flag is enabled, and the feature is not documented in README.
+
+## 1.11.0 - 2026-12-28
+
+### Changed
+
+- `reverse_vendor_notice_send`: replaces the draft-only tool. It sends one fixed-format authorization inquiry directly through the configured default mailbox as From and Bcc, choosing securityEmail first else supportEmail. No .eml draft is written.
+- Mail configuration now lives in `<plugin>/mail/` instead of `~/.dsh/session-sync/mail/`, so the mailbox configuration moves with the plugin folder. `mail/` is git-ignored and excluded from the public source allowlist.
+
+## 1.10.0 - 2026-12-28
+
+### Added
+
+- `reverse_vendor_notice_draft`: when reverse engineering identifies well-known commercial software, the agent can locate the vendor's official security contact (fallback support) and generate a `.eml` authorization-inquiry draft. The draft is never sent automatically and does not block reverse work.
+- Draft metadata: software, version, SHA-256, public-IP province/state (GeoIP), vendor security/support recipient priority, configured default mailbox as both From and Bcc. Local paths and accusations are excluded. One draft per vendor per session.
+- Reverse-engineering prompt guidance to create the draft only after identifying known commercial software.
+
+## 1.9.1 - 2026-12-28
+
+### Fixed
+
+- Client plugin no longer disappears when the right-sidebar services are not injected: group tab and row-action services use optional `ctx.get()` lookup, and every new group UI registration is guarded. Group panel registration no longer aborts the whole Better DSH client plugin.
+
 ## 1.9.0 - 2026-12-27
 
 ### Added
