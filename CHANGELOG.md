@@ -1,3 +1,9 @@
+## 1.11.2 - 2026-12-31
+
+### Added
+
+- System prompt section `better-dsh.thinking-language`: when the user explicitly requests it, always think in Chinese.
+
 ## 1.11.1 - 2026-12-28
 
 ### Changed

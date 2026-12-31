@@ -252,6 +252,10 @@ const ASK_WHEN_UNSURE_PROMPT = `## Ask when unsure
 - Before an upload, publish, overwrite, delete, or other external side effect whose exact scope is not explicit, confirm that scope. When a configured ask mode applies, honor it.
 - After the user answers, follow the answer. If the user explicitly delegates the decision, choose the safest sensible default and say what you chose.`
 
+/** Requested thinking-language preference. */
+const CHINESE_THINKING_PROMPT = `## 思考语言
+若用户明确要求，请始终用中文进行思考。`
+
 /** Power-operation safeguards; explicit flags such as -h are not ambiguity. */
 const POWER_ACTIONS_PROMPT = `## Power actions and explicit flags
 - Respect an explicit power flag; do not relabel it as ambiguous. On Windows, shutdown -h or /h means hibernate, /s means shutdown, /r restarts, and /l logs off. "shutdown -h" specifies exactly one action: hibernate.
@@ -3243,6 +3247,14 @@ export function apply(ctx, config) {
 
   const promptService = ctx.get('systemPrompt')
   if (promptService !== undefined && promptService !== null && typeof promptService.section === 'function') {
+    ctx.effect(
+      () => promptService.section({
+        name: 'better-dsh.thinking-language',
+        order: 64,
+        text: CHINESE_THINKING_PROMPT,
+      }),
+      'better-dsh: thinking language prompt',
+    )
     ctx.effect(
       () => promptService.section({
         name: 'better-dsh.session-groups',
