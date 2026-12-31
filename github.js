@@ -291,7 +291,7 @@ async function uploadReleaseAsset({ token, owner, repo, release, name, bytes, co
   }
 }
 
-async function uploadRelease({ root, token, owner, repo, branch, releaseZip, releaseTag, message, targetCommit }) {
+async function uploadRelease({ root, token, owner, repo, branch, releaseZip, releaseTag, message, targetCommit, noChangeMit = false }) {
   const pkg = await readPackage(root)
   const zipPath = typeof releaseZip === 'string' && releaseZip.trim().length > 0
     ? releaseZip.trim()
@@ -309,22 +309,26 @@ async function uploadRelease({ root, token, owner, repo, branch, releaseZip, rel
     throw new GitHubError(`release zip not found: ${zipPath}`, 400)
   }
   const licenseFiles = []
-  for (const licenseName of RELEASE_LICENSE_NAMES) {
-    try {
-      licenseFiles.push({ name: licenseName, bytes: await readFile(join(root, licenseName)) })
-    } catch {
-      throw new GitHubError(`release license file not found: ${join(root, licenseName)}`, 400)
+  if (!noChangeMit) {
+    for (const licenseName of RELEASE_LICENSE_NAMES) {
+      try {
+        licenseFiles.push({ name: licenseName, bytes: await readFile(join(root, licenseName)) })
+      } catch {
+        throw new GitHubError(`release license file not found: ${join(root, licenseName)}`, 400)
+      }
     }
   }
   // Every release zip carries both language versions of the custom license at
   // its root as well as the separate release assets added below.
-  try {
-    const entries = readZip(new Uint8Array(bytes), { maxTotalBytes: 512 * 1024 * 1024 })
-      .filter((entry) => !RELEASE_LICENSE_NAMES.includes(entry.name))
-    for (const licenseFile of licenseFiles) entries.push({ name: licenseFile.name, data: licenseFile.bytes })
-    bytes = createZip(entries)
-  } catch (error) {
-    throw new GitHubError(`release zip could not be augmented with custom license files: ${error?.message ?? String(error)}`, 400)
+  if (!noChangeMit) {
+    try {
+      const entries = readZip(new Uint8Array(bytes), { maxTotalBytes: 512 * 1024 * 1024 })
+        .filter((entry) => !RELEASE_LICENSE_NAMES.includes(entry.name))
+      for (const licenseFile of licenseFiles) entries.push({ name: licenseFile.name, data: licenseFile.bytes })
+      bytes = createZip(entries)
+    } catch (error) {
+      throw new GitHubError(`release zip could not be augmented with custom license files: ${error?.message ?? String(error)}`, 400)
+    }
   }
   const tag = releaseTag?.trim() || `v${pkg.version}`
   let release = await findRelease(token, owner, repo, tag)
@@ -383,6 +387,10 @@ async function uploadRelease({ root, token, owner, repo, branch, releaseZip, rel
     size: bytes.length,
     assetUrl: uploadedZip.assetUrl,
     licenses: uploadedLicenses,
+    mitReplaced: !noChangeMit,
+    licenseNotice: noChangeMit
+      ? 'nochangemit=true: the MIT license was not changed and no custom license assets were added.'
+      : 'The MIT license has been replaced by the uGmTEAM Custom Source License 1.0 (UGM-CSL-1.0). Tell the user that MIT was replaced.',
     releaseUrl: release.html_url || null,
   }
 }
@@ -400,6 +408,7 @@ export async function uploadPluginToGitHub({
   message,
   releaseZip,
   releaseTag,
+  nochangemit = false,
 }) {
   const secret = typeof token === 'string' ? token.trim() : ''
   if (secret.length === 0) throw new GitHubError('GitHub token is not configured', 400)
@@ -432,6 +441,7 @@ export async function uploadPluginToGitHub({
       releaseTag,
       message,
       targetCommit: source?.commit,
+      noChangeMit: nochangemit === true,
     })
   }
   return {

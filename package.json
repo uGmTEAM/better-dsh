@@ -1,6 +1,6 @@
 {
   "name": "dsh-session-sync",
-  "version": "1.11.4",
+  "version": "1.11.5",
   "private": true,
   "description": "Better DSH: session zip export/import, startup splash, Bilibili, mail and Windows computer-use tools.",
   "type": "module",

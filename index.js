@@ -2205,7 +2205,7 @@ export function apply(ctx, config) {
     defineTool({
       name: 'github_upload',
       description:
-        'Upload the Better DSH plugin source and/or a release zip to GitHub. The AI must pass repository, branch and content explicitly; for source+release or release it must also pass releaseZip and releaseTag. Settings only supplies the PAT and trigger. In trigger=ask mode the first call returns confirmationRequired; ask the user, then call again with confirm=true. Never put the GitHub token in chat.',
+        'Upload the Better DSH plugin source and/or a release zip to GitHub. The AI must pass repository, branch and content explicitly; for source+release or release it must also pass releaseZip and releaseTag. Normal releases automatically attach the bilingual uGmTEAM Custom Source License 1.0 to the release scripts/zip and return mitReplaced=true; tell the user that MIT was replaced. Pass nochangemit=true only when the user explicitly wants to keep/not change MIT; that skips the custom license replacement and returns mitReplaced=false. Settings only supplies the PAT and trigger. In trigger=ask mode the first call returns confirmationRequired; ask the user, then call again with confirm=true. Never put the GitHub token in chat.',
       parameters: {
         repository: { type: 'string', required: true, description: 'owner/repo or https://github.com/owner/repo; required and chosen by the AI' },
         branch: { type: 'string', required: true, description: 'Target branch; required and chosen by the AI' },
@@ -2213,6 +2213,7 @@ export function apply(ctx, config) {
         message: { type: 'string', description: 'Commit message / release body' },
         releaseZip: { type: 'string', description: 'Absolute release zip path; required for source+release or release' },
         releaseTag: { type: 'string', description: 'Release tag; required for source+release or release' },
+        nochangemit: { type: 'boolean', description: 'Set true only when the user explicitly asks not to change/keep MIT: skip custom license injection, return mitReplaced=false' },
         confirm: { type: 'boolean', description: 'true after the user approves an ask-trigger upload' },
       },
       output: TEXT_OUTPUT,
@@ -2256,6 +2257,7 @@ export function apply(ctx, config) {
             message: typeof args.message === 'string' ? args.message : undefined,
             releaseZip,
             releaseTag,
+            nochangemit: args.nochangemit === true,
           })
           return JSON.stringify(value)
         } catch (error) {
@@ -3496,6 +3498,7 @@ Use the github_upload tool only for the Better DSH plugin source/release, after 
 Settings -> Better DSH is the general configuration (GitHub PAT and trigger). When uploading, the AI must pass repository, branch and content explicitly in the github_upload call, and releaseZip + releaseTag for release uploads; do not read those values from settings.
 If repository, branch, content, release zip/tag, or authorization is missing or ambiguous, ask the user before uploading; never guess or create a repository.
 If it returns confirmationRequired, ask the user and retry with confirm=true only after explicit approval. When trigger is auto, verified plugin changes may be uploaded without confirmation; when manual, call it only on an explicit user request.
+Normal releases replace MIT with the uGmTEAM Custom Source License 1.0; the tool reports mitReplaced=true. After a normal publish, explicitly tell the user that MIT was replaced by the custom license. Only when the user explicitly asks to keep/not change MIT, pass nochangemit=true (tool returns mitReplaced=false, no custom license assets are added).
 Never put the GitHub PAT in chat; it is configured in Settings -> Better DSH.`,
       }),
       'better-dsh: github upload prompt',

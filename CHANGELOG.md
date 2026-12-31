@@ -1,3 +1,10 @@
+## 1.11.5 - 2026-12-31
+
+### Added
+
+- `github_upload` now returns `mitReplaced` and `licenseNotice`: a normal release reports that MIT was replaced by the uGmTEAM Custom Source License 1.0, and the agent prompt requires it to tell the user.
+- Added `nochangemit` boolean parameter: when the user explicitly asks to keep/not change MIT, passing `nochangemit=true` skips custom-license injection and returns `mitReplaced=false`. The behavior is documented in the GitHub upload prompt and tool description.
+
 ## 1.11.4 - 2026-12-31
 
 ### Changed
