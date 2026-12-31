@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { readFile, readdir, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
+import { createZip, readZip } from './zip.js'
 
 const API = 'https://api.github.com'
 const UPLOAD_API = 'https://uploads.github.com'
@@ -8,6 +9,7 @@ const USER_AGENT = 'better-dsh-github-upload'
 // Card-face/rules assets are local-only (see README-本地安装.md); keep the
 // public repository source-only.
 const LOCAL_ONLY_PREFIXES = ['app-operations/KARDS/templates/']
+const RELEASE_LICENSE_NAMES = ['LICENSE-UGM-CUSTOM-1.0.en.md', 'LICENSE-UGM-CUSTOM-1.0.zh-CN.md']
 
 class GitHubError extends Error {
   constructor(message, status) {
@@ -249,6 +251,46 @@ async function findRelease(token, owner, repo, tag) {
   }
 }
 
+async function uploadReleaseAsset({ token, owner, repo, release, name, bytes, contentType }) {
+  for (const asset of Array.isArray(release.assets) ? release.assets : []) {
+    if (asset.name === name && typeof asset.id === 'number') {
+      await requestJson(
+        'DELETE',
+        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/assets/${asset.id}`,
+        token,
+      )
+    }
+  }
+  const response = await fetch(
+    `${UPLOAD_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`,
+    {
+      method: 'POST',
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'Content-Type': contentType,
+        'User-Agent': USER_AGENT,
+      },
+      body: bytes,
+    },
+  )
+  const text = await response.text()
+  let data = null
+  try {
+    data = text.length > 0 ? JSON.parse(text) : null
+  } catch {
+    data = null
+  }
+  if (!response.ok) {
+    throw new GitHubError(`GitHub release asset upload failed (${response.status}): ${data?.message || text}`, response.status)
+  }
+  return {
+    name,
+    size: bytes.length,
+    assetUrl: data?.browser_download_url || null,
+  }
+}
+
 async function uploadRelease({ root, token, owner, repo, branch, releaseZip, releaseTag, message, targetCommit }) {
   const pkg = await readPackage(root)
   const zipPath = typeof releaseZip === 'string' && releaseZip.trim().length > 0
@@ -265,6 +307,24 @@ async function uploadRelease({ root, token, owner, repo, branch, releaseZip, rel
     bytes = await readFile(zipPath)
   } catch {
     throw new GitHubError(`release zip not found: ${zipPath}`, 400)
+  }
+  const licenseFiles = []
+  for (const licenseName of RELEASE_LICENSE_NAMES) {
+    try {
+      licenseFiles.push({ name: licenseName, bytes: await readFile(join(root, licenseName)) })
+    } catch {
+      throw new GitHubError(`release license file not found: ${join(root, licenseName)}`, 400)
+    }
+  }
+  // Every release zip carries both language versions of the custom license at
+  // its root as well as the separate release assets added below.
+  try {
+    const entries = readZip(new Uint8Array(bytes), { maxTotalBytes: 512 * 1024 * 1024 })
+      .filter((entry) => !RELEASE_LICENSE_NAMES.includes(entry.name))
+    for (const licenseFile of licenseFiles) entries.push({ name: licenseFile.name, data: licenseFile.bytes })
+    bytes = createZip(entries)
+  } catch (error) {
+    throw new GitHubError(`release zip could not be augmented with custom license files: ${error?.message ?? String(error)}`, 400)
   }
   const tag = releaseTag?.trim() || `v${pkg.version}`
   let release = await findRelease(token, owner, repo, tag)
@@ -295,44 +355,34 @@ async function uploadRelease({ root, token, owner, repo, branch, releaseZip, rel
     }
   }
   const name = basename(zipPath)
-  for (const asset of Array.isArray(release.assets) ? release.assets : []) {
-    if (asset.name === name && typeof asset.id === 'number') {
-      await requestJson(
-        'DELETE',
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/assets/${asset.id}`,
-        token,
-      )
-    }
-  }
-  const response = await fetch(
-    `${UPLOAD_API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/${release.id}/assets?name=${encodeURIComponent(name)}`,
-    {
-      method: 'POST',
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
-        'Content-Type': 'application/zip',
-        'User-Agent': USER_AGENT,
-      },
-      body: bytes,
-    },
-  )
-  const text = await response.text()
-  let data = null
-  try {
-    data = text.length > 0 ? JSON.parse(text) : null
-  } catch {
-    data = null
-  }
-  if (!response.ok) {
-    throw new GitHubError(`GitHub release asset upload failed (${response.status}): ${data?.message || text}`, response.status)
+  const uploadedZip = await uploadReleaseAsset({
+    token,
+    owner,
+    repo,
+    release,
+    name,
+    bytes,
+    contentType: 'application/zip',
+  })
+  const uploadedLicenses = []
+  for (const licenseFile of licenseFiles) {
+    uploadedLicenses.push(await uploadReleaseAsset({
+      token,
+      owner,
+      repo,
+      release,
+      name: licenseFile.name,
+      bytes: licenseFile.bytes,
+      contentType: 'text/plain; charset=utf-8',
+    }))
   }
   return {
     tag,
     releaseId: release.id,
     name,
     size: bytes.length,
-    assetUrl: data?.browser_download_url || null,
+    assetUrl: uploadedZip.assetUrl,
+    licenses: uploadedLicenses,
     releaseUrl: release.html_url || null,
   }
 }

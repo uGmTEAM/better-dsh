@@ -1,3 +1,9 @@
+## 1.11.4 - 2026-12-31
+
+### Changed
+
+- Every release uploaded by the plugin now attaches the bilingual uGmTEAM Custom Source License 1.0 (English and Simplified Chinese) as separate release assets and places both files in the release zip. The license is a custom source-available license with restrictions (including no commercial use, no AI training, no use by Anthropic/Claude parties, share-alike, no sublicensing and a separate-authorization exception); it is not MIT or OSI-approved open source.
+
 ## 1.11.3 - 2026-12-31
 
 ### Fixed
