@@ -256,6 +256,12 @@ const ASK_WHEN_UNSURE_PROMPT = `## Ask when unsure
 const CHINESE_THINKING_PROMPT = `## 思考语言
 若用户明确要求，请始终用中文进行思考。`
 
+/** Strong reminder once a session has explicitly requested Chinese thinking. */
+const CHINESE_THINKING_ACTIVE_PROMPT = `**已启用，整个会话持续有效：** 用户已经在本会话明确要求用中文思考。请在每一次内部思考、推理过程以及回复中始终使用中文；不要只在最初几步使用中文，也不要因为轮次增加、工具调用、上下文压缩或话题切换而改用英文。`
+
+/** Detect an explicit request to think in Chinese. */
+const CHINESE_THINKING_REQUEST_RE = /(?:用|使用|以)?中文(?:进行)?思考|中文推理|用中文想|think\s+in\s+chinese|reason\s+in\s+chinese/i
+
 /** Power-operation safeguards; explicit flags such as -h are not ambiguity. */
 const POWER_ACTIONS_PROMPT = `## Power actions and explicit flags
 - Respect an explicit power flag; do not relabel it as ambiguous. On Windows, shutdown -h or /h means hibernate, /s means shutdown, /r restarts, and /l logs off. "shutdown -h" specifies exactly one action: hibernate.
@@ -1380,6 +1386,27 @@ export function apply(ctx, config) {
 
   /** Per-user-turn token accounting and temporary agent overrides. */
   const tokenTurns = new Map()
+  const chineseThinkingSessions = new Set()
+  const chineseThinkingPromptText = (context) => {
+    const id = context?.session?.id ?? context?.session?.header?.id
+    let active = id !== undefined && id !== null && chineseThinkingSessions.has(String(id))
+    if (!active && id !== undefined && id !== null) {
+      try {
+        for (const event of context?.session?.snapshotEvents?.() ?? []) {
+          if (event?.type === 'user/message' && CHINESE_THINKING_REQUEST_RE.test(messageContentText(event.data))) {
+            active = true
+            chineseThinkingSessions.add(String(id))
+            break
+          }
+        }
+      } catch {
+        // History may be unavailable during startup; the event listener below will still set it.
+      }
+    }
+    return active
+      ? `${CHINESE_THINKING_PROMPT}\n\n${CHINESE_THINKING_ACTIVE_PROMPT}`
+      : CHINESE_THINKING_PROMPT
+  }
   const tokenStateFor = (sessionId) => {
     const key = String(sessionId ?? '')
     let state = tokenTurns.get(key)
@@ -3247,11 +3274,11 @@ export function apply(ctx, config) {
 
   const promptService = ctx.get('systemPrompt')
   if (promptService !== undefined && promptService !== null && typeof promptService.section === 'function') {
-    ctx.effect(
+      ctx.effect(
       () => promptService.section({
         name: 'better-dsh.thinking-language',
         order: 64,
-        text: CHINESE_THINKING_PROMPT,
+        text: chineseThinkingPromptText,
       }),
       'better-dsh: thinking language prompt',
     )
@@ -3479,6 +3506,12 @@ Never put the GitHub PAT in chat; it is configured in Settings -> Better DSH.`,
       const sessionId = session?.id ?? session?.header?.id
       if (sessionId === undefined || sessionId === null) return
       const state = tokenStateFor(sessionId)
+      if (event?.type === 'user/message') {
+        if (CHINESE_THINKING_REQUEST_RE.test(messageContentText(event.data))) {
+          chineseThinkingSessions.add(String(sessionId))
+        }
+        return
+      }
       if (event?.type === 'turn/start') {
         captureInitialPersona(session, event.data?.turn)
         state.turn = event.data?.turn ?? null
@@ -3860,6 +3893,15 @@ function titleOf(events) {
     if (event?.type === 'session/title' && typeof event?.data?.title === 'string') return event.data.title
   }
   return ''
+}
+
+/** Plain text from a message/content-block array for prompt-flag detection. */
+function messageContentText(message) {
+  const content = Array.isArray(message?.content) ? message.content : []
+  return content
+    .filter((block) => block?.type === 'text' && typeof block.text === 'string')
+    .map((block) => block.text)
+    .join('\n')
 }
 
 /**

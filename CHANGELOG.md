@@ -1,3 +1,9 @@
+## 1.11.3 - 2026-12-31
+
+### Fixed
+
+- Chinese-thinking prompt is now remembered for the whole session once a user explicitly requests it. The prompt detects explicit requests in user messages (and in existing session history after reload), then adds a strong, continuously active reminder so the agent does not switch back to English after a few steps or after tool calls/compaction.
+
 ## 1.11.2 - 2026-12-31
 
 ### Added
